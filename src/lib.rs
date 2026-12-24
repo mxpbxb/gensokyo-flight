@@ -34,6 +34,8 @@ const FOCUS_ARMOR: f64 = 0.5;
 const FOCUS_SIZE: f32 = 0.6;
 const ARMOR: &str = "minecraft:armor";
 const ARMOR_ID: &str = "gensokyo_flight_native:focus_armor";
+const MAX_HEALTH: &str = "minecraft:max_health";
+const HEALTH_ID: &str = "gensokyo_flight_native:character_health";
 
 /// Tags on each player for other mods to read: their heart's special (Touhou Items reads Range).
 pub const SPECIAL_TAG: &str = "gensokyo_flight.special.";
@@ -243,6 +245,27 @@ fn stun(host: &mut dyn ServerHost, tick: u64) {
     }
 }
 
+/// Extra hearts (`roster::EXTRA_HEALTH`), saved with the player; gone when the character changes.
+fn extra_health(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Perk) {
+    let Some(living) = host.living(entity) else { return };
+    let Some(id) = mod_api::Identifier::parse_namespaced(HEALTH_ID) else { return };
+    let extra = roster::extra_health(perk);
+    let has = living
+        .attribute_modifiers(host, MAX_HEALTH)
+        .unwrap_or_default()
+        .iter()
+        .find(|m| m.id == id)
+        .map(|m| m.amount);
+    if extra > 0.0 {
+        if has != Some(extra) {
+            let m = AttributeModifier::new(id, extra, AttributeOperation::AddValue);
+            let _ = living.replace_attribute_modifier(host, MAX_HEALTH, m, ModifierLifetime::Permanent);
+        }
+    } else if has.is_some() {
+        let _ = living.remove_attribute_modifier(host, MAX_HEALTH, &id);
+    }
+}
+
 fn stats_of(player: u128) -> Stats {
     roster::stats(characters::of(player).as_deref())
 }
@@ -422,6 +445,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             tag_special(host, entity, stats.special);
             tag_perk(host, entity, perk);
             rabbit_effects(host, entity, perk);
+            extra_health(host, entity, perk);
         }
         if tick % 2 == 0 {
             let state = encode(&ClientState {

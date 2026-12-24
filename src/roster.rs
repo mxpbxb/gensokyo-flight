@@ -177,6 +177,13 @@ pub const WEAPON_BONUS: &[(Perk, &str, f32)] = &[(Perk::Momiji, "_sword", 2.0)];
 /// Kaguya's is what a full saturation bar gives; Mokou's half of it.
 pub const REGEN: &[(Perk, f32, u64)] = &[(Perk::Kaguya, 1.0, 10), (Perk::Mokou, 1.0, 20)];
 
+/// Max health a character has over her Lunatic health (2 is a heart).
+pub const EXTRA_HEALTH: &[(Perk, f64)] = &[(Perk::Tewi, 2.0)];
+
+pub fn extra_health(perk: Perk) -> f64 {
+    EXTRA_HEALTH.iter().filter(|r| r.0 == perk).map(|r| r.1).sum()
+}
+
 /// The melee bonus `perk` gets with `item` in hand.
 pub fn weapon_bonus(perk: Perk, item: &str) -> f32 {
     WEAPON_BONUS.iter().filter(|(p, end, _)| *p == perk && item.ends_with(end)).map(|r| r.2).sum()
@@ -401,6 +408,8 @@ mod perk_tests {
         assert!(!Perk::of(Some("lunatic:cirno")).rabbit());
         assert_eq!(stats(Some("lunatic:inaba_tewi")).wait_less, 1.0);
         assert_eq!(stats(Some("lunatic:reisen_udongein_inaba")).wait_less, 0.0);
+        assert_eq!(extra_health(Perk::Tewi), 2.0);
+        assert_eq!(extra_health(Perk::Reisen), 0.0);
         assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_sword"), 2.0);
         assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_axe"), 0.0);
         assert_eq!(weapon_bonus(Perk::Tewi, "minecraft:iron_sword"), 0.0);
