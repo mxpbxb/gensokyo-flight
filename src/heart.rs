@@ -117,14 +117,6 @@ impl Heart {
             self.pe = (self.pe + stats.rate() * seconds).min(stats.max);
         }
     }
-
-    /// Creative: always full, and awake.
-    pub fn fill(&mut self, stats: &Stats) {
-        self.awake = true;
-        self.pe = stats.max;
-        self.locked = 0.0;
-        self.dry = false;
-    }
 }
 
 #[cfg(test)]

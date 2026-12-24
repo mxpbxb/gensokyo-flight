@@ -245,9 +245,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 }
             }
         };
-        if endless {
-            f.heart.fill(&stats);
-        } else {
+        // Creative (or free): flight never runs out and needs no woken heart, and the heart itself
+        // is left as survival keeps it.
+        if !endless {
             f.heart.tick(0.05, &stats);
             if tick % 10 == 0 {
                 let eaten = APPLES
@@ -327,8 +327,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 kind: stats.kind,
                 special: stats.special,
                 speed: stats.speed,
-                locked: f.heart.locked > 0.0,
-                pe: f.heart.shown(),
+                locked: !endless && f.heart.locked > 0.0,
+                pe: if endless { stats.max } else { f.heart.shown() },
                 max: stats.max,
             });
             let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(state));
