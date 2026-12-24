@@ -5,6 +5,7 @@ pub mod characters;
 mod heart;
 mod motion;
 mod roster;
+mod value;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +78,27 @@ static WEAPON: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::defau
 static STUNNED: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 /// Mobs Reisen stunned, and the tick they wake.
 static FROZEN: LazyLock<Mutex<Vec<(u32, u64)>>> = LazyLock::new(Default::default);
+/// Shion: each level of poverty (0 to 5) a little faster and quicker to heal; every 90 seconds her
+/// danmaku is charged with misfortune for 10.
+static POOR: LazyLock<Mutex<HashMap<u128, Poor>>> = LazyLock::new(Default::default);
+/// Charged Shions by entity id, and their poverty.
+static CHARGED: LazyLock<Mutex<HashMap<i32, u8>>> = LazyLock::new(Default::default);
+/// Struck by charged danmaku since the last tick, and the striker's poverty.
+static CURSED: LazyLock<Mutex<Vec<(i32, u8)>>> = LazyLock::new(Default::default);
+const SHION_SPEED: f64 = 0.04;
+const SHION_SPEED_ID: &str = "gensokyo_flight_native:shion_speed";
+const SHION_HEAL_EVERY: [u64; 6] = [0, 80, 60, 50, 40, 30];
+const MISFORTUNE_EVERY: u64 = 90 * 20;
+const MISFORTUNE_FOR: u64 = 10 * 20;
+const MISFORTUNE_HARM: f32 = 0.08;
+const MISFORTUNE_TICKS: i32 = 40;
+
+#[derive(Clone, Copy, Default)]
+struct Poor {
+    level: u8,
+    ready: u64,
+    until: u64,
+}
 const REISEN_SHOT: f32 = 1.1;
 const STUN_TICKS: u64 = 20;
 const BLIND_TICKS: i32 = 60;
@@ -211,7 +233,24 @@ fn tag_perk(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Perk) {
     }
 }
 
+fn curse(host: &mut dyn ServerHost) {
+    let hit: Vec<(i32, u8)> = CURSED.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+    for (id, level) in hit {
+        let Some(living) = u32::try_from(id).ok().and_then(|id| host.entity(id)).and_then(|e| host.living(e)) else {
+            continue;
+        };
+        let ticks = MISFORTUNE_TICKS * i32::from(level.max(1));
+        let strong = i32::from(level >= 4);
+        for (effect, amp) in [("minecraft:unluck", strong), ("minecraft:weakness", 0), ("minecraft:slowness", strong)] {
+            if let Some(key) = host.effect_key(effect) {
+                living.add_effect(host, &mod_api::ActiveEffect::new(key, ticks, amp, false, true, true));
+            }
+        }
+    }
+}
+
 fn stun(host: &mut dyn ServerHost, tick: u64) {
+    curse(host);
     let hit: Vec<i32> = STUNNED.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
     let players = host.players().server_players();
     for id in hit {
@@ -263,6 +302,51 @@ fn extra_health(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Per
         }
     } else if has.is_some() {
         let _ = living.remove_attribute_modifier(host, MAX_HEALTH, &id);
+    }
+}
+
+/// What a player carries is worth: every slot, armour and off hand too, backpacks with what is in them.
+fn carried_coins(host: &dyn ServerHost, p: PlayerRef) -> f32 {
+    p.inventory_slots(host)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(_, s)| s.to_nbt(host))
+        .map(|n| value::stack_coins(&n))
+        .sum()
+}
+
+fn shion(host: &mut dyn ServerHost, p: PlayerRef, tick: u64, armor_given: f64) -> Option<u8> {
+    let uuid = p.uuid();
+    let living = host.living(p.entity())?;
+    let mut poor = POOR.lock().ok()?.get(&uuid).copied().unwrap_or_default();
+    if tick % 20 == 0 {
+        let armor = living.attribute_value(host, ARMOR).unwrap_or(0.0) - armor_given;
+        poor.level = value::poverty(carried_coins(host, p), armor);
+        if let Some(id) = mod_api::Identifier::parse_namespaced(SHION_SPEED_ID) {
+            let speed = SHION_SPEED * f64::from(poor.level);
+            let m = AttributeModifier::new(id, speed, AttributeOperation::AddMultipliedBase);
+            let _ = living.replace_attribute_modifier(host, "minecraft:movement_speed", m, ModifierLifetime::Transient);
+        }
+    }
+    let every = SHION_HEAL_EVERY[usize::from(poor.level.min(5))];
+    if every > 0 && tick % every == 0 && living.health(host).is_some_and(|h| h > 0.0) {
+        living.heal(host, 1.0);
+    }
+    if poor.level > 0 && tick >= poor.ready {
+        poor.ready = tick + MISFORTUNE_EVERY;
+        poor.until = tick + MISFORTUNE_FOR;
+        let _ = p.action_bar(host, Text::literal("Misfortune gathers in your danmaku"));
+    }
+    POOR.lock().ok()?.insert(uuid, poor);
+    (tick < poor.until).then_some(poor.level)
+}
+
+/// Shion's speed, gone when she is someone else.
+fn unshion(host: &mut dyn ServerHost, p: PlayerRef) {
+    if POOR.lock().ok().and_then(|mut m| m.remove(&p.uuid())).is_some()
+        && let (Some(living), Some(id)) = (host.living(p.entity()), mod_api::Identifier::parse_namespaced(SHION_SPEED_ID))
+    {
+        let _ = living.remove_attribute_modifier(host, "minecraft:movement_speed", &id);
     }
 }
 
@@ -323,6 +407,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut specials = HashMap::new();
     let mut perks = HashMap::new();
     let mut weapon = HashMap::new();
+    let mut charged = HashMap::new();
     stun(host, tick);
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
@@ -422,6 +507,13 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         specials.insert(id, stats.special);
         let perk = Perk::of(characters::of(uuid).as_deref());
         perks.insert(id, perk);
+        if perk == Perk::Shion {
+            if let Some(level) = shion(host, p, tick, f.armor) {
+                charged.insert(id, level);
+            }
+        } else if tick % 20 == 0 {
+            unshion(host, p);
+        }
         if roster::WEAPON_BONUS.iter().any(|r| r.0 == perk) {
             let held = host
                 .living(entity)
@@ -481,6 +573,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = WEAPON.lock() {
         *g = weapon;
+    }
+    if let Ok(mut g) = CHARGED.lock() {
+        *g = charged;
     }
 }
 
@@ -909,6 +1004,10 @@ impl mod_api::Hooks for Mod {
             k *= 1.0 + Special::Danmaku.share();
         }
         let perk = PERKS.lock().ok().and_then(|p| p.get(&causing).copied()).unwrap_or_default();
+        if !melee && let Some(level) = CHARGED.lock().ok().and_then(|c| c.get(&causing).copied()) {
+            k *= 1.0 + MISFORTUNE_HARM * f32::from(level);
+            CURSED.lock().ok().map(|mut s| if s.len() < 64 { s.push((event.entity, level)) });
+        }
         if !melee && perk == Perk::Reisen {
             k *= REISEN_SHOT;
             STUNNED.lock().ok().map(|mut s| if s.len() < 64 { s.push(event.entity) });

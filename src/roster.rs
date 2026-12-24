@@ -167,6 +167,7 @@ pub enum Perk {
     Kaguya,
     Mokou,
     Momiji,
+    Shion,
 }
 
 /// Extra melee damage a character does with a kind of weapon: (character, the item id ends with,
@@ -197,6 +198,7 @@ impl Perk {
             Some("lunatic:houraisan_kaguya") => Perk::Kaguya,
             Some("lunatic:fujiwara_no_mokou") => Perk::Mokou,
             Some("lunatic:inubashiri_momiji") => Perk::Momiji,
+            Some("lunatic:yorigami_shion") => Perk::Shion,
             _ => Perk::None,
         }
     }
@@ -216,6 +218,7 @@ impl Perk {
             3 => Perk::Kaguya,
             4 => Perk::Mokou,
             5 => Perk::Momiji,
+            6 => Perk::Shion,
             _ => Perk::None,
         }
     }
@@ -227,6 +230,7 @@ impl Perk {
             Perk::Kaguya => Some("gensokyo_flight.perk.kaguya"),
             Perk::Mokou => Some("gensokyo_flight.perk.mokou"),
             Perk::Momiji => Some("gensokyo_flight.perk.momiji"),
+            Perk::Shion => Some("gensokyo_flight.perk.shion"),
             Perk::None => None,
         }
     }
@@ -413,7 +417,7 @@ mod perk_tests {
         assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_sword"), 2.0);
         assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_axe"), 0.0);
         assert_eq!(weapon_bonus(Perk::Tewi, "minecraft:iron_sword"), 0.0);
-        for p in [Perk::None, Perk::Tewi, Perk::Reisen, Perk::Kaguya, Perk::Mokou, Perk::Momiji] {
+        for p in [Perk::None, Perk::Tewi, Perk::Reisen, Perk::Kaguya, Perk::Mokou, Perk::Momiji, Perk::Shion] {
             assert_eq!(Perk::from_code(p.code()), p);
         }
     }
