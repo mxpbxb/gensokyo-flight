@@ -48,7 +48,6 @@ impl Kind {
         }
     }
 
-
     pub fn code(self) -> u8 {
         self as u8
     }
@@ -164,7 +163,12 @@ impl Stats {
 }
 
 /// A player with no Lunatic character.
-pub const DEFAULT: Stats = Stats { speed: 1.0, kind: Kind::Balanced, max: 20.0, special: Special::None };
+pub const DEFAULT: Stats = Stats {
+    speed: 1.0,
+    kind: Kind::Balanced,
+    max: 20.0,
+    special: Special::None,
+};
 
 use Kind::*;
 use Special::{Danmaku, Fe, Puppeteer, Range, Redline, Vexp};
@@ -183,7 +187,13 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
     ("lunatic:izayoi_sakuya", 1.15, Swift, 20.0, Special::None),
     ("lunatic:remilia_scarlet", 1.15, Steady, 28.0, Special::None),
     ("lunatic:flandre_scarlet", 1.10, Quick, 20.0, Danmaku),
-    ("lunatic:letty_whiterock", 0.85, Capacity, 28.0, Special::None),
+    (
+        "lunatic:letty_whiterock",
+        0.85,
+        Capacity,
+        28.0,
+        Special::None,
+    ),
     ("lunatic:chen", 1.15, Swift, 14.0, Special::None),
     ("lunatic:konpaku_youmu", 1.10, Swift, 18.0, Special::None),
     ("lunatic:saigyouji_yuyuko", 0.85, SuperHeavy, 55.0, Vexp),
@@ -191,7 +201,13 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
     ("lunatic:yakumo_yukari", 0.95, Deep, 42.0, Special::None),
     ("lunatic:wriggle_nightbug", 1.05, Quick, 14.0, Special::None),
     ("lunatic:inaba_tewi", 1.00, Quick, 16.0, Vexp),
-    ("lunatic:reisen_udongein_inaba", 1.05, Balanced, 20.0, Danmaku),
+    (
+        "lunatic:reisen_udongein_inaba",
+        1.05,
+        Balanced,
+        20.0,
+        Danmaku,
+    ),
     ("lunatic:houraisan_kaguya", 0.90, Deep, 34.0, Special::None),
     ("lunatic:fujiwara_no_mokou", 1.05, Capacity, 30.0, Redline),
     ("lunatic:ibuki_suika", 0.85, Heavy, 46.0, Redline),
@@ -201,13 +217,25 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
     ("lunatic:kochiya_sanae", 1.00, Balanced, 22.0, Danmaku),
     ("lunatic:nagae_iku", 1.05, Steady, 24.0, Special::None),
     ("lunatic:hinanawi_tenshi", 0.90, Capacity, 32.0, Redline),
-    ("lunatic:komeiji_satori", 0.90, Balanced, 22.0, Special::None),
+    (
+        "lunatic:komeiji_satori",
+        0.90,
+        Balanced,
+        22.0,
+        Special::None,
+    ),
     ("lunatic:komeiji_koishi", 1.10, Balanced, 18.0, Redline),
     ("lunatic:miyako_yoshika", 0.80, Capacity, 30.0, Redline),
     ("lunatic:kaku_seiga", 1.00, Balanced, 24.0, Special::None),
     ("lunatic:ibaraki_kasen", 0.95, Steady, 26.0, Special::None),
     ("lunatic:houjuu_nue", 1.15, Quick, 18.0, Danmaku),
-    ("lunatic:minamitsu_murasa", 1.00, Balanced, 22.0, Special::None),
+    (
+        "lunatic:minamitsu_murasa",
+        1.00,
+        Balanced,
+        22.0,
+        Special::None,
+    ),
     ("lunatic:yorigami_shion", 0.80, Balanced, 12.0, Redline),
     ("lunatic:yorigami_joon", 1.05, Balanced, 26.0, Vexp),
     ("lunatic:clownpiece", 1.10, Fairy, 14.0, Special::None),
@@ -218,7 +246,12 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
 pub fn stats(character: Option<&str>) -> Stats {
     character
         .and_then(|c| ROSTER.iter().find(|r| r.0 == c))
-        .map(|&(_, speed, kind, max, special)| Stats { speed, kind, max, special })
+        .map(|&(_, speed, kind, max, special)| Stats {
+            speed,
+            kind,
+            max,
+            special,
+        })
         .unwrap_or(DEFAULT)
 }
 
@@ -231,11 +264,31 @@ mod tests {
         for (i, r) in ROSTER.iter().enumerate() {
             assert!((0.80..=1.25).contains(&r.1), "{}", r.0);
             assert!(r.3 >= 10.0 && r.3 <= 60.0, "{}", r.0);
-            assert!(!r.2.plain() || r.4 == Special::None, "{}: the better hearts have no special", r.0);
-            assert!(r.4 != Redline || matches!(r.2, Balanced | Capacity | Heavy), "{}: Redline on Balanced, Capacity or Heavy", r.0);
-            assert!(r.4 != Fe || r.0 == "lunatic:kawashiro_nitori", "{}: FE is Nitori's", r.0);
-            assert!(r.4 != Puppeteer || r.0 == "lunatic:alice_margatroid", "{}: Puppeteer is Alice's", r.0);
-            assert!(r.4 != Range || r.0 == "lunatic:patchouli_knowledge", "{}: Range is Patchouli's", r.0);
+            assert!(
+                !r.2.plain() || r.4 == Special::None,
+                "{}: the better hearts have no special",
+                r.0
+            );
+            assert!(
+                r.4 != Redline || matches!(r.2, Balanced | Capacity | Heavy),
+                "{}: Redline on Balanced, Capacity or Heavy",
+                r.0
+            );
+            assert!(
+                r.4 != Fe || r.0 == "lunatic:kawashiro_nitori",
+                "{}: FE is Nitori's",
+                r.0
+            );
+            assert!(
+                r.4 != Puppeteer || r.0 == "lunatic:alice_margatroid",
+                "{}: Puppeteer is Alice's",
+                r.0
+            );
+            assert!(
+                r.4 != Range || r.0 == "lunatic:patchouli_knowledge",
+                "{}: Range is Patchouli's",
+                r.0
+            );
             assert!(!ROSTER[..i].iter().any(|o| o.0 == r.0), "{} twice", r.0);
         }
     }
@@ -243,7 +296,9 @@ mod tests {
     #[test]
     fn aya_is_fastest_and_strangers_are_plain() {
         assert_eq!(stats(Some("lunatic:shameimaru_aya")).speed, 1.25);
-        let better = |k: Kind, base: Kind| k.fill_seconds() < base.fill_seconds() && k.wait_seconds() < base.wait_seconds();
+        let better = |k: Kind, base: Kind| {
+            k.fill_seconds() < base.fill_seconds() && k.wait_seconds() < base.wait_seconds()
+        };
         assert!(better(Swift, Quick) && better(Steady, Balanced) && better(Deep, Capacity));
         assert_eq!(stats(None), DEFAULT);
         assert_eq!(stats(Some("lunatic:nobody")), DEFAULT);
@@ -252,7 +307,9 @@ mod tests {
 
     #[test]
     fn codes_round_trip() {
-        for k in [Quick, Balanced, Capacity, Swift, Steady, Deep, Heavy, SuperHeavy, Fairy] {
+        for k in [
+            Quick, Balanced, Capacity, Swift, Steady, Deep, Heavy, SuperHeavy, Fairy,
+        ] {
             assert_eq!(Kind::from_code(k.code()), k);
         }
         for s in [Special::None, Redline, Danmaku, Fe, Vexp, Puppeteer, Range] {

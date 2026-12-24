@@ -49,7 +49,10 @@ mod tests {
         assert!(climb(1.0, -90.0, false, 1.0) > 0.79);
         assert!(climb(1.0, 90.0, false, 1.0) < -0.79);
         assert!(steer(1.0, 0.0, -90.0, false).0.abs() < 1e-6);
-        assert!(climb(-1.0, -45.0, false, 1.0) < 0.0, "backwards looking up sinks");
+        assert!(
+            climb(-1.0, -45.0, false, 1.0) < 0.0,
+            "backwards looking up sinks"
+        );
     }
 
     #[test]

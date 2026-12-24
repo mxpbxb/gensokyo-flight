@@ -11,8 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use mod_api::{
-    AttributeModifier, AttributeOperation, ClientHost, Flow, GameMode, LevelRandomHost, ModifierLifetime, PayloadBytes,
-    PayloadId, PlayerRef, Registrar, RegistrationContext, ServerHost, ServerTickEvent, ServerTickPhase, Text,
+    AttachmentCodec, AttachmentError, AttachmentType, AttributeModifier, AttributeOperation,
+    ClientHost, Compound, Flow, GameMode, Holder, LevelRandomHost, ModifierLifetime, PayloadBytes,
+    PayloadId, PlayerRef, Registrar, RegistrationContext, ServerHost, ServerTickEvent,
+    ServerTickPhase, Tag, Text,
 };
 
 use heart::Heart;
@@ -67,6 +69,75 @@ static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// Each player's heart, kept with them: its PE (below 0 in debt) and whether it has woken.
+static KEPT: AttachmentType<(f32, bool)> = AttachmentType {
+    namespace: "gensokyo_flight_native",
+    name: "heart",
+    default: || (0.0, false),
+    codec: Some(AttachmentCodec {
+        encode: encode_heart,
+        decode: decode_heart,
+    }),
+    copy_on_death: true,
+    sync: false,
+};
+
+fn encode_heart(h: &(f32, bool)) -> Result<Compound, AttachmentError> {
+    Ok([
+        ("pe".into(), Tag::Float(h.0.to_bits())),
+        ("awake".into(), Tag::Byte(i8::from(h.1))),
+    ]
+    .into())
+}
+
+fn decode_heart(data: &Compound) -> Result<(f32, bool), AttachmentError> {
+    match (data.get(&"pe".into()), data.get(&"awake".into())) {
+        (Some(Tag::Float(pe)), Some(Tag::Byte(awake))) => Ok((f32::from_bits(*pe), *awake != 0)),
+        _ => Err(AttachmentError::Decode),
+    }
+}
+
+/// PE Apples eaten (Kappa Tech counts their PE here): taken into the heart.
+static APPLES: AttachmentType<i32> = AttachmentType {
+    namespace: "kappa_tech",
+    name: "pe_apple",
+    default: || 0,
+    codec: Some(AttachmentCodec {
+        encode: encode_apples,
+        decode: decode_apples,
+    }),
+    copy_on_death: true,
+    sync: false,
+};
+
+fn encode_apples(pe: &i32) -> Result<Compound, AttachmentError> {
+    Ok([("pe".into(), Tag::Int(*pe))].into())
+}
+
+fn decode_apples(data: &Compound) -> Result<i32, AttachmentError> {
+    match data.get(&"pe".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(AttachmentError::Decode),
+    }
+}
+
+const DOLL_CHARGER: &str = "kappa_tech:doll_charger";
+
+/// Whether the player at `at` stands on (or in) a Doll Charger.
+fn on_charger(host: &dyn ServerHost, p: PlayerRef, at: Option<[f64; 3]>) -> bool {
+    let (Some(at), Some(level)) = (at, p.level(host)) else {
+        return false;
+    };
+    [0.0, 0.2].iter().any(|d| {
+        let pos = [
+            at[0].floor() as i32,
+            (at[1] - d).floor() as i32,
+            at[2].floor() as i32,
+        ];
+        level.block(host, pos).map(|b| b.id(host)).as_deref() == Some(DOLL_CHARGER)
+    })
+}
+
 fn stats_of(player: u128) -> Stats {
     roster::stats(characters::of(player).as_deref())
 }
@@ -77,8 +148,13 @@ fn is_creative(host: &dyn ServerHost, p: PlayerRef) -> bool {
 
 /// Into the air, or back down.
 fn set_flying(host: &mut dyn ServerHost, p: PlayerRef, on: bool, stats: &Stats) {
-    let Some(mut a) = p.abilities(host) else { return };
-    let creative = matches!(p.game_mode(host), Some(GameMode::Creative | GameMode::Spectator));
+    let Some(mut a) = p.abilities(host) else {
+        return;
+    };
+    let creative = matches!(
+        p.game_mode(host),
+        Some(GameMode::Creative | GameMode::Spectator)
+    );
     if on {
         a.may_fly = true;
         a.flying = true;
@@ -92,11 +168,19 @@ fn set_flying(host: &mut dyn ServerHost, p: PlayerRef, on: bool, stats: &Stats) 
 }
 
 fn set_armor(host: &mut dyn ServerHost, p: PlayerRef, f: &mut Flier) {
-    let Some(living) = host.living(p.entity()) else { return };
-    let Some(id) = mod_api::Identifier::parse_namespaced(ARMOR_ID) else { return };
+    let Some(living) = host.living(p.entity()) else {
+        return;
+    };
+    let Some(id) = mod_api::Identifier::parse_namespaced(ARMOR_ID) else {
+        return;
+    };
     let _ = living.remove_attribute_modifier(host, ARMOR, &id);
     let base = living.attribute_value(host, ARMOR).unwrap_or(0.0);
-    f.armor = if f.focus && f.on { base * FOCUS_ARMOR } else { 0.0 };
+    f.armor = if f.focus && f.on {
+        base * FOCUS_ARMOR
+    } else {
+        0.0
+    };
     if f.armor > 0.0 {
         let m = AttributeModifier::new(id, f.armor, AttributeOperation::AddValue);
         let _ = living.add_attribute_modifier(host, ARMOR, m, ModifierLifetime::Transient);
@@ -121,11 +205,40 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let creative = is_creative(host, p);
         let endless = creative || s.free.contains(&uuid);
         let at = entity.position(host);
-        let mut f = s.fliers.get(&uuid).copied().unwrap_or_default();
+        let mut f = match s.fliers.get(&uuid) {
+            Some(f) => *f,
+            None => {
+                let (pe, awake) = KEPT
+                    .get_existing(host, Holder::Player(uuid))
+                    .ok()
+                    .flatten()
+                    .unwrap_or((0.0, false));
+                Flier {
+                    heart: Heart::kept(pe, awake),
+                    ..Flier::default()
+                }
+            }
+        };
         if endless {
             f.heart.fill(&stats);
         } else {
             f.heart.tick(0.05, &stats);
+            if tick % 10 == 0 {
+                let eaten = APPLES
+                    .get_existing(host, Holder::Player(uuid))
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                if eaten > 0 && APPLES.set(host, Holder::Player(uuid), 0).is_ok() {
+                    f.heart.gain(eaten as f32, &stats);
+                }
+                if on_charger(host, p, at) {
+                    f.heart.pay_toll();
+                }
+            }
+        }
+        if tick % 20 == 0 {
+            let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
         }
         if f.on && !here {
             f.on = false;
@@ -142,7 +255,10 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             if !endless {
                 let pe = if moved { FLY_PE } else { FLY_PE / 2.0 } / 20.0;
                 let food = p.food(host);
-                if !f.heart.spend(pe, &stats) || !f.heart.usable() || food.as_ref().is_some_and(|f| f.level <= 0) {
+                if !f.heart.spend(pe, &stats)
+                    || !f.heart.usable()
+                    || food.as_ref().is_some_and(|f| f.level <= 0)
+                {
                     keep = false;
                 } else if let Some(food) = food {
                     let _ = p.set_exhaustion(host, food.exhaustion + FLY_FOOD / 20.0);
@@ -185,7 +301,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 special: stats.special,
                 speed: stats.speed,
                 locked: f.heart.locked > 0.0,
-                pe: f.heart.pe,
+                pe: f.heart.shown(),
                 max: stats.max,
             });
             let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(state));
@@ -207,9 +323,13 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
 
 /// The player's special as a tag, `gensokyo_flight.special.range` and the like; others' gone.
 fn tag_special(host: &mut dyn ServerHost, entity: mod_api::EntityRef, special: Special) {
-    let want = (special != Special::None).then(|| format!("{SPECIAL_TAG}{}", special.name().to_lowercase()));
+    let want = (special != Special::None)
+        .then(|| format!("{SPECIAL_TAG}{}", special.name().to_lowercase()));
     let tags = entity.tags(host).unwrap_or_default();
-    for t in tags.iter().filter(|t| t.starts_with(SPECIAL_TAG) && Some(t.as_str()) != want.as_deref()) {
+    for t in tags
+        .iter()
+        .filter(|t| t.starts_with(SPECIAL_TAG) && Some(t.as_str()) != want.as_deref())
+    {
         let _ = entity.remove_tag(host, t);
     }
     if let Some(w) = want
@@ -222,14 +342,25 @@ fn tag_special(host: &mut dyn ServerHost, entity: mod_api::EntityRef, special: S
 /// A blow struck by hand, not a shot or a card.
 fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
     let t = damage_type.rsplit(':').next().unwrap_or(damage_type);
-    direct == causing && matches!(t, "player_attack" | "mob_attack" | "mob_attack_no_aggro" | "sting" | "mace_smash" | "spear")
+    direct == causing
+        && matches!(
+            t,
+            "player_attack"
+                | "mob_attack"
+                | "mob_attack_no_aggro"
+                | "sting"
+                | "mace_smash"
+                | "spear"
+        )
 }
 
 /// From a client: Ctrl pressed (toggle), and whether Shift is held.
 fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
     let uuid = player.uuid();
     let stats = stats_of(uuid);
-    let here = player.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
+    let here = player
+        .level(host)
+        .is_some_and(|l| l.dimension_id() == GENSOKYO);
     let creative = is_creative(host, player);
     let Ok(mut s) = SERVER.lock() else { return };
     let endless = creative || s.free.contains(&uuid);
@@ -283,8 +414,17 @@ impl Default for Special {
 }
 
 fn encode(s: &ClientState) -> Vec<u8> {
-    let flags = u8::from(s.here) | u8::from(s.on) << 1 | u8::from(s.focus) << 2 | u8::from(s.endless) << 3 | u8::from(s.locked) << 4;
-    let mut b = vec![flags, s.kind.code(), s.special.code(), (s.speed * 100.0).round() as u8];
+    let flags = u8::from(s.here)
+        | u8::from(s.on) << 1
+        | u8::from(s.focus) << 2
+        | u8::from(s.endless) << 3
+        | u8::from(s.locked) << 4;
+    let mut b = vec![
+        flags,
+        s.kind.code(),
+        s.special.code(),
+        (s.speed * 100.0).round() as u8,
+    ];
     b.extend_from_slice(&s.pe.to_le_bytes());
     b.extend_from_slice(&s.max.to_le_bytes());
     b
@@ -343,7 +483,10 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     }
     let focus = e.sneak;
     e.sneak = false;
-    let pitch = host.local_player().and_then(|p| p.entity().rotation(host)).map_or(0.0, |r| r[1]);
+    let pitch = host
+        .local_player()
+        .and_then(|p| p.entity().rotation(host))
+        .map_or(0.0, |r| r[1]);
     let forward = e.forward;
     let (f, s) = motion::steer(forward, e.strafe, pitch, focus);
     e.forward = f;
@@ -356,7 +499,10 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
 }
 
 fn send_keys(host: &mut dyn ClientHost, toggle: bool, focus: bool) {
-    let _ = host.send_payload_to_server(&PayloadId(KEYS.into()), PayloadBytes(vec![u8::from(toggle), u8::from(focus)]));
+    let _ = host.send_payload_to_server(
+        &PayloadId(KEYS.into()),
+        PayloadBytes(vec![u8::from(toggle), u8::from(focus)]),
+    );
 }
 
 fn client_tick(host: &mut dyn ClientHost) {
@@ -364,13 +510,22 @@ fn client_tick(host: &mut dyn ClientHost) {
     let (toggle, changed, focus, climb, on) = {
         let Ok(mut c) = CLIENT.lock() else { return };
         c.own = own;
-        (std::mem::take(&mut c.toggle), std::mem::take(&mut c.focus_changed), c.focus_sent, c.climb.take(), c.state.on)
+        (
+            std::mem::take(&mut c.toggle),
+            std::mem::take(&mut c.focus_changed),
+            c.focus_sent,
+            c.climb.take(),
+            c.state.on,
+        )
     };
     if toggle || changed {
         send_keys(host, toggle, focus);
     }
     if on && let Some(want) = climb {
-        let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
+        let vy = host
+            .local_player()
+            .and_then(|p| p.entity().velocity(host))
+            .map_or(0.0, |v| v[1] as f32);
         host.push_player([0.0, motion::push_to(want, vy), 0.0]);
     }
 }
@@ -387,7 +542,9 @@ fn receive(bytes: &[u8]) {
 /// The heart over the hotbar, in Gensokyo or flying: a pip a PE, and the PE it holds. Never its
 /// kind or special.
 fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
-    let Some(s) = CLIENT.lock().ok().map(|c| c.state) else { return };
+    let Some(s) = CLIENT.lock().ok().map(|c| c.state) else {
+        return;
+    };
     if !s.here {
         return;
     }
@@ -404,12 +561,22 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
         draw.fill([px, py, 8.0, 4.0], 0xFF10_1830);
         let part = (pe - k as f32).clamp(0.0, 1.0);
         if part > 0.0 {
-            let colour = if s.locked { 0xFFFF_5050 } else if s.endless { 0xFFE0_A0FF } else { 0xFF55_C8FF };
+            let colour = if s.locked {
+                0xFFFF_5050
+            } else if s.endless {
+                0xFFE0_A0FF
+            } else {
+                0xFF55_C8FF
+            };
             draw.fill([px + 0.5, py + 0.5, 7.0 * part, 3.0], colour);
         }
     }
     let rows = max.div_ceil(20) as f32;
-    let pe_text = if s.endless { "∞".to_owned() } else { format!("{:.0} / {:.0} PE", pe.floor(), s.max) };
+    let pe_text = if s.endless {
+        "∞".to_owned()
+    } else {
+        format!("{:.0} / {:.0} PE", pe.floor(), s.max)
+    };
     let mode = match (s.on, s.focus) {
         (true, true) => " · FOCUS",
         (true, false) => " · FLYING",
@@ -417,7 +584,12 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     };
     // Only the heart and what it holds: its kind and special stay hidden.
     let label = format!("Heart {pe_text}{mode}");
-    draw.text(&label, [left, y - 6.0 * rows - 6.0], if s.locked { 0xFFFF_7070 } else { 0xFF7F_D8FF }, true);
+    draw.text(
+        &label,
+        [left, y - 6.0 * rows - 6.0],
+        if s.locked { 0xFFFF_7070 } else { 0xFF7F_D8FF },
+        true,
+    );
 }
 
 // ---- The payloads ----
@@ -425,7 +597,11 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
 struct Packet(&'static str);
 
 impl mod_api::IPayloadHandler for Packet {
-    fn handle(&self, bytes: mod_api::PayloadBytes, context: &mut dyn mod_api::IPayloadContext) -> Result<(), mod_api::PayloadHandleError> {
+    fn handle(
+        &self,
+        bytes: mod_api::PayloadBytes,
+        context: &mut dyn mod_api::IPayloadContext,
+    ) -> Result<(), mod_api::PayloadHandleError> {
         if self.0 == KEYS {
             let toggle = bytes.0.first().is_some_and(|b| *b != 0);
             let focus = bytes.0.get(1).is_some_and(|b| *b != 0);
@@ -446,12 +622,21 @@ impl mod_api::Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let mut handlers = r.payload_handlers();
         let payloads = handlers.registrar("1");
-        payloads.optional().play_to_client(PayloadId(STATE.into()), Some(Arc::new(Packet(STATE))));
-        payloads.optional().play_to_server(PayloadId(KEYS.into()), Arc::new(Packet(KEYS)));
+        payloads
+            .optional()
+            .play_to_client(PayloadId(STATE.into()), Some(Arc::new(Packet(STATE))));
+        payloads
+            .optional()
+            .play_to_server(PayloadId(KEYS.into()), Arc::new(Packet(KEYS)));
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
-        if matches!(event.phase, ServerTickPhase::ServerTickEnd { world_running: true }) {
+        if matches!(
+            event.phase,
+            ServerTickPhase::ServerTickEnd {
+                world_running: true
+            }
+        ) {
             server_tick(host, TICKS.fetch_add(1, Ordering::Relaxed));
         }
     }
@@ -469,9 +654,16 @@ impl mod_api::Hooks for Mod {
     }
 
     /// No fall damage anywhere in Gensokyo.
-    fn living_fall(&self, _: &dyn mod_api::LoopContext, event: &mut mod_api::LivingFallEvent<'_>) -> Flow {
+    fn living_fall(
+        &self,
+        _: &dyn mod_api::LoopContext,
+        event: &mut mod_api::LivingFallEvent<'_>,
+    ) -> Flow {
         let id = event.entity as i32;
-        let own = CLIENT.lock().ok().and_then(|c| (c.state.here).then_some(c.own).flatten());
+        let own = CLIENT
+            .lock()
+            .ok()
+            .and_then(|c| (c.state.here).then_some(c.own).flatten());
         if GROUNDLESS.lock().is_ok_and(|g| g.contains(&id)) || own == Some(id) {
             return Flow::Cancel;
         }
@@ -481,7 +673,10 @@ impl mod_api::Hooks for Mod {
     /// Focus shrinks the hitbox toward its middle.
     fn entity_size(&self, _: &dyn mod_api::Host, event: &mut mod_api::EntitySizeEvent<'_>) {
         let id = event.entity.id() as i32;
-        let own = CLIENT.lock().ok().and_then(|c| (c.state.on && c.state.focus).then_some(c.own).flatten());
+        let own = CLIENT
+            .lock()
+            .ok()
+            .and_then(|c| (c.state.on && c.state.focus).then_some(c.own).flatten());
         if FOCUSED.lock().is_ok_and(|f| f.contains(&id)) || own == Some(id) {
             for v in event.size.iter_mut() {
                 *v *= FOCUS_SIZE;
@@ -491,8 +686,14 @@ impl mod_api::Hooks for Mod {
 
     /// Focus: danmaku and spell cards half again as strong, melee twice. A Danmaku heart's shots
     /// a fifth stronger, always. No fall damage in Gensokyo.
-    fn living_incoming_damage(&self, _: &mut dyn LevelRandomHost, event: &mut mod_api::LivingIncomingDamageEvent<'_>) -> Flow {
-        if event.kind.ends_with(":fall") && GROUNDLESS.lock().is_ok_and(|g| g.contains(&event.entity)) {
+    fn living_incoming_damage(
+        &self,
+        _: &mut dyn LevelRandomHost,
+        event: &mut mod_api::LivingIncomingDamageEvent<'_>,
+    ) -> Flow {
+        if event.kind.ends_with(":fall")
+            && GROUNDLESS.lock().is_ok_and(|g| g.contains(&event.entity))
+        {
             return Flow::Cancel;
         }
         let causing = event.source.causing;
@@ -501,7 +702,11 @@ impl mod_api::Hooks for Mod {
         }
         let melee = is_melee(event.source.damage_type, event.source.direct, causing);
         let focus = FOCUSED.lock().is_ok_and(|f| f.contains(&causing));
-        let special = SPECIALS.lock().ok().and_then(|s| s.get(&causing).copied()).unwrap_or(Special::None);
+        let special = SPECIALS
+            .lock()
+            .ok()
+            .and_then(|s| s.get(&causing).copied())
+            .unwrap_or(Special::None);
         let mut k = 1.0;
         if focus {
             k *= if melee { FOCUS_MELEE } else { FOCUS_SHOT };
@@ -516,11 +721,22 @@ impl mod_api::Hooks for Mod {
         Flow::Continue
     }
 
-    fn register_commands(&self, _: &mut dyn ServerHost, event: &mut mod_api::RegisterCommandsEvent<'_>) {
-        event.commands.push(mod_api::Command::op("thflight free <player:player> <free:boolean>", 2));
+    fn register_commands(
+        &self,
+        _: &mut dyn ServerHost,
+        event: &mut mod_api::RegisterCommandsEvent<'_>,
+    ) {
+        event.commands.push(mod_api::Command::op(
+            "thflight free <player:player> <free:boolean>",
+            2,
+        ));
     }
 
-    fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut mod_api::RunModCommandEvent<'_>) -> Flow {
+    fn run_mod_command(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut mod_api::RunModCommandEvent<'_>,
+    ) -> Flow {
         let c = event.command;
         if c.literals.first().map(|l| l.trim_start_matches('/')) != Some("thflight") {
             return Flow::Continue;
@@ -534,7 +750,9 @@ impl mod_api::Hooks for Mod {
                 _ => {}
             }
         }
-        let (Some(p), Some(free)) = (player, free) else { return Flow::Continue };
+        let (Some(p), Some(free)) = (player, free) else {
+            return Flow::Continue;
+        };
         if let Ok(mut s) = SERVER.lock() {
             if free {
                 s.free.insert(p.uuid());
@@ -543,7 +761,11 @@ impl mod_api::Hooks for Mod {
             }
         }
         let name = p.name(host).unwrap_or_default();
-        let line = if free { format!("{name} flies free in Gensokyo") } else { format!("{name}'s flight costs again") };
+        let line = if free {
+            format!("{name} flies free in Gensokyo")
+        } else {
+            format!("{name}'s flight costs again")
+        };
         let _ = p.tell(host, Text::literal(&line));
         Flow::Cancel
     }
@@ -575,8 +797,14 @@ mod tests {
     fn shots_and_cards_are_not_melee() {
         assert!(is_melee("minecraft:player_attack", 7, 7));
         assert!(!is_melee("minecraft:thrown", 0, 7), "Touhou Items' danmaku");
-        assert!(!is_melee("minecraft:thrown", 7, 7), "even named by its thrower");
+        assert!(
+            !is_melee("minecraft:thrown", 7, 7),
+            "even named by its thrower"
+        );
         assert!(!is_melee("minecraft:arrow", 9, 7));
-        assert_eq!(RANGE_TAG, format!("{SPECIAL_TAG}{}", Special::Range.name().to_lowercase()));
+        assert_eq!(
+            RANGE_TAG,
+            format!("{SPECIAL_TAG}{}", Special::Range.name().to_lowercase())
+        );
     }
 }
