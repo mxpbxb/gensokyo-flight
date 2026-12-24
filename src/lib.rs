@@ -82,8 +82,8 @@ const STUN_TICKS: u64 = 20;
 const BLIND_TICKS: i32 = 60;
 const LEAP_MIN: u8 = 4;
 const LEAP_MAX: u8 = 20;
-const LEAP_BASE: f32 = 0.52;
-const LEAP_PER: f32 = 0.03;
+const LEAP_BASE: f32 = 0.45;
+const LEAP_PER: f32 = 0.0175;
 
 /// Each player's heart, kept with them: its PE (below 0 in debt) and whether it has woken.
 static KEPT: AttachmentType<(f32, bool)> = AttachmentType {
