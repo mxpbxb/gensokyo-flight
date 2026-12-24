@@ -1,0 +1,21 @@
+id = "gensokyo_flight_native"
+name = "Gensokyo Flight"
+version = "0.1.0"
+description = "Fly in Gensokyo: Ctrl takes you up, your heart's PE and food pay, your Lunatic character sets your speed and heart, Shift is focus."
+license = "MIT"
+authors = ["mxpbxb"]
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+horizon = "1db5e591ac6d5dad91bd32cc7050ce58fddbaa31"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+[[native.mixin]]
+id = "flight-characters"
+kind = "HEAD"
+target = "horizon_client::game::network::character_sync::Game<'_>::tick_character_sync"
+helper = "src/mixins/characters.rs"
+bindings = [{ name = "game", ty = "&crate::game::Game<'_>", value = "&*self" }]

@@ -1,0 +1,582 @@
+//! Gensokyo Flight: in Gensokyo, Ctrl takes you into the air. Your heart's PE and your food pay for
+//! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
+
+pub mod characters;
+mod heart;
+mod motion;
+mod roster;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use mod_api::{
+    AttributeModifier, AttributeOperation, ClientHost, Flow, GameMode, LevelRandomHost, ModifierLifetime, PayloadBytes,
+    PayloadId, PlayerRef, Registrar, RegistrationContext, ServerHost, ServerTickEvent, ServerTickPhase, Text,
+};
+
+use heart::Heart;
+use roster::{Kind, Special, Stats};
+
+/// The Gensokyo Portal's dimension.
+pub const GENSOKYO: &str = "gensokyo_portal:gensokyo";
+/// PE a second, flying; hovering, half.
+pub const FLY_PE: f32 = 2.0;
+/// Food exhaustion a second, flying (four a food point): the food goes with the PE.
+const FLY_FOOD: f32 = 4.0;
+/// Focus: danmaku and spell cards, melee, and armour.
+const FOCUS_SHOT: f32 = 1.5;
+const FOCUS_MELEE: f32 = 2.0;
+const FOCUS_ARMOR: f64 = 0.5;
+/// Focus: the hitbox, toward its middle.
+const FOCUS_SIZE: f32 = 0.6;
+const ARMOR: &str = "minecraft:armor";
+const ARMOR_ID: &str = "gensokyo_flight_native:focus_armor";
+
+/// Tags on each player for other mods to read: their heart's special (Touhou Items reads Range).
+pub const SPECIAL_TAG: &str = "gensokyo_flight.special.";
+pub const RANGE_TAG: &str = "gensokyo_flight.special.range";
+
+const STATE: &str = "gensokyo_flight_native:state";
+const KEYS: &str = "gensokyo_flight_native:keys";
+
+#[derive(Default)]
+struct Mod;
+
+#[derive(Clone, Copy, Default)]
+struct Flier {
+    on: bool,
+    focus: bool,
+    heart: Heart,
+    last: Option<[f64; 3]>,
+    armor: f64,
+    sent: u64,
+}
+
+#[derive(Default)]
+struct Server {
+    fliers: HashMap<u128, Flier>,
+    /// Flying for free, by command.
+    free: HashSet<u128>,
+}
+
+static SERVER: LazyLock<Mutex<Server>> = LazyLock::new(Default::default);
+/// Entity ids: players in Gensokyo (no fall damage), and those in focus with their special.
+static GROUNDLESS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+fn stats_of(player: u128) -> Stats {
+    roster::stats(characters::of(player).as_deref())
+}
+
+fn is_creative(host: &dyn ServerHost, p: PlayerRef) -> bool {
+    matches!(p.game_mode(host), Some(GameMode::Creative))
+}
+
+/// Into the air, or back down.
+fn set_flying(host: &mut dyn ServerHost, p: PlayerRef, on: bool, stats: &Stats) {
+    let Some(mut a) = p.abilities(host) else { return };
+    let creative = matches!(p.game_mode(host), Some(GameMode::Creative | GameMode::Spectator));
+    if on {
+        a.may_fly = true;
+        a.flying = true;
+        a.fly_speed = motion::fly_speed(stats.speed);
+    } else {
+        a.may_fly = creative;
+        a.flying = creative && a.flying;
+        a.fly_speed = 0.05;
+    }
+    let _ = p.set_abilities(host, a);
+}
+
+fn set_armor(host: &mut dyn ServerHost, p: PlayerRef, f: &mut Flier) {
+    let Some(living) = host.living(p.entity()) else { return };
+    let Some(id) = mod_api::Identifier::parse_namespaced(ARMOR_ID) else { return };
+    let _ = living.remove_attribute_modifier(host, ARMOR, &id);
+    let base = living.attribute_value(host, ARMOR).unwrap_or(0.0);
+    f.armor = if f.focus && f.on { base * FOCUS_ARMOR } else { 0.0 };
+    if f.armor > 0.0 {
+        let m = AttributeModifier::new(id, f.armor, AttributeOperation::AddValue);
+        let _ = living.add_attribute_modifier(host, ARMOR, m, ModifierLifetime::Transient);
+    }
+}
+
+fn server_tick(host: &mut dyn ServerHost, tick: u64) {
+    let players = host.players().server_players();
+    characters::online(players.iter().map(|p| p.uuid()).collect());
+    let mut groundless = HashSet::new();
+    let mut focused = HashSet::new();
+    let mut specials = HashMap::new();
+    let Ok(mut s) = SERVER.lock() else { return };
+    let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
+    s.fliers.retain(|k, _| online.contains(k));
+    for p in players {
+        let uuid = p.uuid();
+        let entity = p.entity();
+        let id = entity.id() as i32;
+        let stats = stats_of(uuid);
+        let here = p.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
+        let creative = is_creative(host, p);
+        let endless = creative || s.free.contains(&uuid);
+        let at = entity.position(host);
+        let mut f = s.fliers.get(&uuid).copied().unwrap_or_default();
+        if endless {
+            f.heart.fill(&stats);
+        } else {
+            f.heart.tick(0.05, &stats);
+        }
+        if f.on && !here {
+            f.on = false;
+            f.focus = false;
+            set_flying(host, p, false, &stats);
+            set_armor(host, p, &mut f);
+        }
+        if f.on {
+            let moved = match (f.last, at) {
+                (Some(a), Some(b)) => (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>() > 0.0025,
+                _ => false,
+            };
+            let mut keep = true;
+            if !endless {
+                let pe = if moved { FLY_PE } else { FLY_PE / 2.0 } / 20.0;
+                let food = p.food(host);
+                if !f.heart.spend(pe, &stats) || !f.heart.usable() || food.as_ref().is_some_and(|f| f.level <= 0) {
+                    keep = false;
+                } else if let Some(food) = food {
+                    let _ = p.set_exhaustion(host, food.exhaustion + FLY_FOOD / 20.0);
+                }
+            }
+            if keep {
+                // Double-tapping jump drops creative flight: not this.
+                if p.abilities(host).is_some_and(|a| !a.flying || !a.may_fly) {
+                    set_flying(host, p, true, &stats);
+                }
+                if tick % 20 == 0 {
+                    set_armor(host, p, &mut f);
+                }
+            } else {
+                f.on = false;
+                f.focus = false;
+                set_flying(host, p, false, &stats);
+                set_armor(host, p, &mut f);
+                let _ = p.action_bar(host, Text::literal("Your heart is spent: you fall"));
+            }
+        }
+        f.last = at;
+        if here {
+            groundless.insert(id);
+        }
+        if f.on && f.focus {
+            focused.insert(id);
+        }
+        specials.insert(id, stats.special);
+        if tick % 20 == 0 {
+            tag_special(host, entity, stats.special);
+        }
+        if tick % 2 == 0 {
+            let state = encode(&ClientState {
+                here,
+                on: f.on,
+                focus: f.focus,
+                endless,
+                kind: stats.kind,
+                special: stats.special,
+                speed: stats.speed,
+                locked: f.heart.locked > 0.0,
+                pe: f.heart.pe,
+                max: stats.max,
+            });
+            let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(state));
+            f.sent = tick;
+        }
+        s.fliers.insert(uuid, f);
+    }
+    drop(s);
+    if let Ok(mut g) = GROUNDLESS.lock() {
+        *g = groundless;
+    }
+    if let Ok(mut g) = FOCUSED.lock() {
+        *g = focused;
+    }
+    if let Ok(mut g) = SPECIALS.lock() {
+        *g = specials;
+    }
+}
+
+/// The player's special as a tag, `gensokyo_flight.special.range` and the like; others' gone.
+fn tag_special(host: &mut dyn ServerHost, entity: mod_api::EntityRef, special: Special) {
+    let want = (special != Special::None).then(|| format!("{SPECIAL_TAG}{}", special.name().to_lowercase()));
+    let tags = entity.tags(host).unwrap_or_default();
+    for t in tags.iter().filter(|t| t.starts_with(SPECIAL_TAG) && Some(t.as_str()) != want.as_deref()) {
+        let _ = entity.remove_tag(host, t);
+    }
+    if let Some(w) = want
+        && !tags.contains(&w)
+    {
+        let _ = entity.add_tag(host, &w);
+    }
+}
+
+/// A blow struck by hand, not a shot or a card.
+fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
+    let t = damage_type.rsplit(':').next().unwrap_or(damage_type);
+    direct == causing && matches!(t, "player_attack" | "mob_attack" | "mob_attack_no_aggro" | "sting" | "mace_smash" | "spear")
+}
+
+/// From a client: Ctrl pressed (toggle), and whether Shift is held.
+fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
+    let uuid = player.uuid();
+    let stats = stats_of(uuid);
+    let here = player.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
+    let creative = is_creative(host, player);
+    let Ok(mut s) = SERVER.lock() else { return };
+    let endless = creative || s.free.contains(&uuid);
+    let mut f = s.fliers.get(&uuid).copied().unwrap_or_default();
+    if toggle && here {
+        if f.on {
+            f.on = false;
+            f.focus = false;
+            set_flying(host, player, false, &stats);
+        } else if endless || f.heart.usable() {
+            f.on = true;
+            set_flying(host, player, true, &stats);
+        } else {
+            let _ = player.action_bar(host, Text::literal("Your heart is spent: wait for it"));
+        }
+    }
+    let focus = focus && f.on;
+    if focus != f.focus || toggle {
+        f.focus = focus;
+        set_armor(host, player, &mut f);
+    }
+    s.fliers.insert(uuid, f);
+}
+
+// ---- What a client knows ----
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ClientState {
+    here: bool,
+    on: bool,
+    focus: bool,
+    endless: bool,
+    kind: Kind,
+    special: Special,
+    speed: f32,
+    locked: bool,
+    pe: f32,
+    max: f32,
+}
+
+impl Default for Kind {
+    fn default() -> Self {
+        Kind::Balanced
+    }
+}
+
+impl Default for Special {
+    fn default() -> Self {
+        Special::None
+    }
+}
+
+fn encode(s: &ClientState) -> Vec<u8> {
+    let flags = u8::from(s.here) | u8::from(s.on) << 1 | u8::from(s.focus) << 2 | u8::from(s.endless) << 3 | u8::from(s.locked) << 4;
+    let mut b = vec![flags, s.kind.code(), s.special.code(), (s.speed * 100.0).round() as u8];
+    b.extend_from_slice(&s.pe.to_le_bytes());
+    b.extend_from_slice(&s.max.to_le_bytes());
+    b
+}
+
+fn decode(b: &[u8]) -> Option<ClientState> {
+    if b.len() < 12 {
+        return None;
+    }
+    let f = b[0];
+    Some(ClientState {
+        here: f & 1 != 0,
+        on: f & 2 != 0,
+        focus: f & 4 != 0,
+        endless: f & 8 != 0,
+        locked: f & 16 != 0,
+        kind: Kind::from_code(b[1]),
+        special: Special::from_code(b[2]),
+        speed: f32::from(b[3]) / 100.0,
+        pe: f32::from_le_bytes(b[4..8].try_into().ok()?),
+        max: f32::from_le_bytes(b[8..12].try_into().ok()?),
+    })
+}
+
+#[derive(Default)]
+struct Client {
+    state: ClientState,
+    sprint_was: bool,
+    focus_sent: bool,
+    /// Ctrl pressed, and Shift pressed or let go: to send.
+    toggle: bool,
+    focus_changed: bool,
+    /// The vertical speed this tick's flight wants, if forward or back is held.
+    climb: Option<f32>,
+    own: Option<i32>,
+}
+
+static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
+
+fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
+    let Ok(mut c) = CLIENT.lock() else { return };
+    if !c.state.here {
+        c.sprint_was = e.sprint;
+        c.climb = None;
+        return;
+    }
+    // In Gensokyo Ctrl is flight, not sprinting.
+    if e.sprint && !c.sprint_was {
+        c.toggle = true;
+    }
+    c.sprint_was = e.sprint;
+    e.sprint = false;
+    if !c.state.on {
+        c.climb = None;
+        return;
+    }
+    let focus = e.sneak;
+    e.sneak = false;
+    let pitch = host.local_player().and_then(|p| p.entity().rotation(host)).map_or(0.0, |r| r[1]);
+    let forward = e.forward;
+    let (f, s) = motion::steer(forward, e.strafe, pitch, focus);
+    e.forward = f;
+    e.strafe = s;
+    c.climb = (forward.abs() > 1.0e-3).then(|| motion::climb(forward, pitch, focus, c.state.speed));
+    if focus != c.focus_sent {
+        c.focus_sent = focus;
+        c.focus_changed = true;
+    }
+}
+
+fn send_keys(host: &mut dyn ClientHost, toggle: bool, focus: bool) {
+    let _ = host.send_payload_to_server(&PayloadId(KEYS.into()), PayloadBytes(vec![u8::from(toggle), u8::from(focus)]));
+}
+
+fn client_tick(host: &mut dyn ClientHost) {
+    let own = host.local_player().map(|p| p.entity().id() as i32);
+    let (toggle, changed, focus, climb, on) = {
+        let Ok(mut c) = CLIENT.lock() else { return };
+        c.own = own;
+        (std::mem::take(&mut c.toggle), std::mem::take(&mut c.focus_changed), c.focus_sent, c.climb.take(), c.state.on)
+    };
+    if toggle || changed {
+        send_keys(host, toggle, focus);
+    }
+    if on && let Some(want) = climb {
+        let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
+        host.push_player([0.0, motion::push_to(want, vy), 0.0]);
+    }
+}
+
+fn receive(bytes: &[u8]) {
+    if let (Some(state), Ok(mut c)) = (decode(bytes), CLIENT.lock()) {
+        if !state.on {
+            c.focus_sent = false;
+        }
+        c.state = state;
+    }
+}
+
+/// The heart over the hotbar, in Gensokyo or flying: a pip a PE, and the PE it holds. Never its
+/// kind or special.
+fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
+    let Some(s) = CLIENT.lock().ok().map(|c| c.state) else { return };
+    if !s.here {
+        return;
+    }
+    let [w, h] = draw.size();
+    let left = (w / 2.0 - 91.0).round();
+    let y = h - 59.0;
+    let max = s.max.round().max(1.0) as usize;
+    let pe = s.pe;
+    for k in 0..max {
+        let row = (k / 20) as f32;
+        let col = (k % 20) as f32;
+        let px = left + col * 9.1;
+        let py = y - row * 6.0;
+        draw.fill([px, py, 8.0, 4.0], 0xFF10_1830);
+        let part = (pe - k as f32).clamp(0.0, 1.0);
+        if part > 0.0 {
+            let colour = if s.locked { 0xFFFF_5050 } else if s.endless { 0xFFE0_A0FF } else { 0xFF55_C8FF };
+            draw.fill([px + 0.5, py + 0.5, 7.0 * part, 3.0], colour);
+        }
+    }
+    let rows = max.div_ceil(20) as f32;
+    let pe_text = if s.endless { "∞".to_owned() } else { format!("{:.0} / {:.0} PE", pe.floor(), s.max) };
+    let mode = match (s.on, s.focus) {
+        (true, true) => " · FOCUS",
+        (true, false) => " · FLYING",
+        _ => " · Ctrl: fly",
+    };
+    // Only the heart and what it holds: its kind and special stay hidden.
+    let label = format!("Heart {pe_text}{mode}");
+    draw.text(&label, [left, y - 6.0 * rows - 6.0], if s.locked { 0xFFFF_7070 } else { 0xFF7F_D8FF }, true);
+}
+
+// ---- The payloads ----
+
+struct Packet(&'static str);
+
+impl mod_api::IPayloadHandler for Packet {
+    fn handle(&self, bytes: mod_api::PayloadBytes, context: &mut dyn mod_api::IPayloadContext) -> Result<(), mod_api::PayloadHandleError> {
+        if self.0 == KEYS {
+            let toggle = bytes.0.first().is_some_and(|b| *b != 0);
+            let focus = bytes.0.get(1).is_some_and(|b| *b != 0);
+            if let Ok(player) = context.player() {
+                if let Ok(host) = context.server_host() {
+                    keys(host, player, toggle, focus);
+                }
+            }
+        } else if context.client_host().is_ok() {
+            receive(&bytes.0);
+        }
+        Ok(())
+    }
+}
+
+#[mod_api::horizon_mod]
+impl mod_api::Hooks for Mod {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let mut handlers = r.payload_handlers();
+        let payloads = handlers.registrar("1");
+        payloads.optional().play_to_client(PayloadId(STATE.into()), Some(Arc::new(Packet(STATE))));
+        payloads.optional().play_to_server(PayloadId(KEYS.into()), Arc::new(Packet(KEYS)));
+    }
+
+    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
+        if matches!(event.phase, ServerTickPhase::ServerTickEnd { world_running: true }) {
+            server_tick(host, TICKS.fetch_add(1, Ordering::Relaxed));
+        }
+    }
+
+    fn movement_input(&self, host: &dyn ClientHost, event: &mut mod_api::MovementInputEvent) {
+        movement_input(host, event);
+    }
+
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut mod_api::ClientTickPostEvent) {
+        client_tick(host);
+    }
+
+    fn render_gui_post(&self, _: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
+        draw_hud(&mut *event.draw);
+    }
+
+    /// No fall damage anywhere in Gensokyo.
+    fn living_fall(&self, _: &dyn mod_api::LoopContext, event: &mut mod_api::LivingFallEvent<'_>) -> Flow {
+        let id = event.entity as i32;
+        let own = CLIENT.lock().ok().and_then(|c| (c.state.here).then_some(c.own).flatten());
+        if GROUNDLESS.lock().is_ok_and(|g| g.contains(&id)) || own == Some(id) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    /// Focus shrinks the hitbox toward its middle.
+    fn entity_size(&self, _: &dyn mod_api::Host, event: &mut mod_api::EntitySizeEvent<'_>) {
+        let id = event.entity.id() as i32;
+        let own = CLIENT.lock().ok().and_then(|c| (c.state.on && c.state.focus).then_some(c.own).flatten());
+        if FOCUSED.lock().is_ok_and(|f| f.contains(&id)) || own == Some(id) {
+            for v in event.size.iter_mut() {
+                *v *= FOCUS_SIZE;
+            }
+        }
+    }
+
+    /// Focus: danmaku and spell cards half again as strong, melee twice. A Danmaku heart's shots
+    /// a fifth stronger, always. No fall damage in Gensokyo.
+    fn living_incoming_damage(&self, _: &mut dyn LevelRandomHost, event: &mut mod_api::LivingIncomingDamageEvent<'_>) -> Flow {
+        if event.kind.ends_with(":fall") && GROUNDLESS.lock().is_ok_and(|g| g.contains(&event.entity)) {
+            return Flow::Cancel;
+        }
+        let causing = event.source.causing;
+        if causing == 0 || causing == event.entity {
+            return Flow::Continue;
+        }
+        let melee = is_melee(event.source.damage_type, event.source.direct, causing);
+        let focus = FOCUSED.lock().is_ok_and(|f| f.contains(&causing));
+        let special = SPECIALS.lock().ok().and_then(|s| s.get(&causing).copied()).unwrap_or(Special::None);
+        let mut k = 1.0;
+        if focus {
+            k *= if melee { FOCUS_MELEE } else { FOCUS_SHOT };
+        }
+        if !melee && special == Special::Danmaku {
+            k *= 1.0 + Special::Danmaku.share();
+        }
+        if k != 1.0 {
+            let d = event.container.new_damage();
+            event.container.set_new_damage(d * k);
+        }
+        Flow::Continue
+    }
+
+    fn register_commands(&self, _: &mut dyn ServerHost, event: &mut mod_api::RegisterCommandsEvent<'_>) {
+        event.commands.push(mod_api::Command::op("thflight free <player:player> <free:boolean>", 2));
+    }
+
+    fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut mod_api::RunModCommandEvent<'_>) -> Flow {
+        let c = event.command;
+        if c.literals.first().map(|l| l.trim_start_matches('/')) != Some("thflight") {
+            return Flow::Continue;
+        }
+        let mut player = None;
+        let mut free = None;
+        for a in &c.arguments {
+            match &a.value {
+                mod_api::CommandArgumentValue::Player(p) => player = Some(*p),
+                mod_api::CommandArgumentValue::Boolean(b) => free = Some(*b),
+                _ => {}
+            }
+        }
+        let (Some(p), Some(free)) = (player, free) else { return Flow::Continue };
+        if let Ok(mut s) = SERVER.lock() {
+            if free {
+                s.free.insert(p.uuid());
+            } else {
+                s.free.remove(&p.uuid());
+            }
+        }
+        let name = p.name(host).unwrap_or_default();
+        let line = if free { format!("{name} flies free in Gensokyo") } else { format!("{name}'s flight costs again") };
+        let _ = p.tell(host, Text::literal(&line));
+        Flow::Cancel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_crosses_whole() {
+        let s = ClientState {
+            here: true,
+            on: true,
+            focus: false,
+            endless: false,
+            kind: Kind::Quick,
+            special: Special::Redline,
+            speed: 1.25,
+            locked: true,
+            pe: 12.5,
+            max: 18.0,
+        };
+        assert_eq!(decode(&encode(&s)), Some(s));
+        assert_eq!(decode(&[1, 2]), None);
+    }
+
+    #[test]
+    fn shots_and_cards_are_not_melee() {
+        assert!(is_melee("minecraft:player_attack", 7, 7));
+        assert!(!is_melee("minecraft:thrown", 0, 7), "Touhou Items' danmaku");
+        assert!(!is_melee("minecraft:thrown", 7, 7), "even named by its thrower");
+        assert!(!is_melee("minecraft:arrow", 9, 7));
+        assert_eq!(RANGE_TAG, format!("{SPECIAL_TAG}{}", Special::Range.name().to_lowercase()));
+    }
+}
