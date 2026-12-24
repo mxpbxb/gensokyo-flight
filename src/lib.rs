@@ -97,7 +97,7 @@ fn decode_heart(data: &Compound) -> Result<(f32, bool), AttachmentError> {
     }
 }
 
-/// PE Apples eaten (Kappa Tech counts their PE here): taken into the heart.
+/// PE Apples eaten (Kappa Tech counts them here): taken into the heart.
 static APPLES: AttachmentType<i32> = AttachmentType {
     namespace: "kappa_tech",
     name: "pe_apple",
@@ -110,15 +110,41 @@ static APPLES: AttachmentType<i32> = AttachmentType {
     sync: false,
 };
 
-fn encode_apples(pe: &i32) -> Result<Compound, AttachmentError> {
-    Ok([("pe".into(), Tag::Int(*pe))].into())
+fn encode_apples(n: &i32) -> Result<Compound, AttachmentError> {
+    Ok([("apples".into(), Tag::Int(*n))].into())
 }
 
 fn decode_apples(data: &Compound) -> Result<i32, AttachmentError> {
+    match data.get(&"apples".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(AttachmentError::Decode),
+    }
+}
+
+/// PE the Doll Charger took from hearts (Kappa Tech puts it in the charger).
+static TOLLS: AttachmentType<i32> = AttachmentType {
+    namespace: "kappa_tech",
+    name: "charger_toll",
+    default: || 0,
+    codec: Some(AttachmentCodec { encode: encode_toll, decode: decode_toll }),
+    copy_on_death: true,
+    sync: false,
+};
+
+fn encode_toll(pe: &i32) -> Result<Compound, AttachmentError> {
+    Ok([("pe".into(), Tag::Int(*pe))].into())
+}
+
+fn decode_toll(data: &Compound) -> Result<i32, AttachmentError> {
     match data.get(&"pe".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     }
+}
+
+/// The PE one PE Apple gives a heart: 3 for the smallest (12 PE), in step with its size.
+fn apple_pe(stats: &Stats) -> f32 {
+    3.0 * stats.max / 12.0
 }
 
 const DOLL_CHARGER: &str = "kappa_tech:doll_charger";
@@ -230,10 +256,11 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     .flatten()
                     .unwrap_or(0);
                 if eaten > 0 && APPLES.set(host, Holder::Player(uuid), 0).is_ok() {
-                    f.heart.gain(eaten as f32, &stats);
+                    f.heart.gain(eaten as f32 * apple_pe(&stats), &stats);
                 }
-                if on_charger(host, p, at) {
-                    f.heart.pay_toll();
+                if on_charger(host, p, at) && f.heart.pay_toll() {
+                    let owed = TOLLS.get_existing(host, Holder::Player(uuid)).ok().flatten().unwrap_or(0);
+                    let _ = TOLLS.set(host, Holder::Player(uuid), owed.saturating_add(heart::CHARGER_TOLL as i32));
                 }
             }
         }
@@ -791,6 +818,15 @@ mod tests {
         };
         assert_eq!(decode(&encode(&s)), Some(s));
         assert_eq!(decode(&[1, 2]), None);
+    }
+
+    #[test]
+    fn an_apple_fills_a_quarter_of_any_heart() {
+        let small = roster::stats(Some("lunatic:cirno"));
+        assert_eq!(small.max, 12.0);
+        assert_eq!(apple_pe(&small), 3.0);
+        let big = roster::stats(Some("lunatic:patchouli_knowledge"));
+        assert_eq!(apple_pe(&big), 15.0);
     }
 
     #[test]
