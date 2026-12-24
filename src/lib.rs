@@ -69,6 +69,8 @@ static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static PERKS: LazyLock<Mutex<HashMap<i32, Perk>>> = LazyLock::new(Default::default);
+/// Each player's melee bonus from what they hold (`roster::WEAPON_BONUS`), by entity id.
+static WEAPON: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Struck by Reisen's danmaku since the last tick: a mob loses its wits a moment, a player sees black.
 static STUNNED: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 /// Mobs Reisen stunned, and the tick they wake.
@@ -297,6 +299,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut focused = HashSet::new();
     let mut specials = HashMap::new();
     let mut perks = HashMap::new();
+    let mut weapon = HashMap::new();
     stun(host, tick);
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
@@ -396,6 +399,25 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         specials.insert(id, stats.special);
         let perk = Perk::of(characters::of(uuid).as_deref());
         perks.insert(id, perk);
+        if roster::WEAPON_BONUS.iter().any(|r| r.0 == perk) {
+            let held = host
+                .living(entity)
+                .and_then(|l| l.equipment(host, mod_api::EquipmentSlot::MainHand))
+                .map(|s| s.item().id(host))
+                .unwrap_or_default();
+            let bonus = roster::weapon_bonus(perk, &held);
+            if bonus != 0.0 {
+                weapon.insert(id, bonus);
+            }
+        }
+        for &(_, heal, every) in roster::REGEN.iter().filter(|r| r.0 == perk) {
+            if tick % every == 0
+                && let Some(living) = host.living(entity)
+                && living.health(host).is_some_and(|h| h > 0.0)
+            {
+                living.heal(host, heal);
+            }
+        }
         if tick % 20 == 0 {
             tag_special(host, entity, stats.special);
             tag_perk(host, entity, perk);
@@ -432,6 +454,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = PERKS.lock() {
         *g = perks;
+    }
+    if let Ok(mut g) = WEAPON.lock() {
+        *g = weapon;
     }
 }
 
@@ -864,9 +889,10 @@ impl mod_api::Hooks for Mod {
             k *= REISEN_SHOT;
             STUNNED.lock().ok().map(|mut s| if s.len() < 64 { s.push(event.entity) });
         }
-        if k != 1.0 {
+        let bonus = if melee { WEAPON.lock().ok().and_then(|w| w.get(&causing).copied()).unwrap_or(0.0) } else { 0.0 };
+        if k != 1.0 || bonus != 0.0 {
             let d = event.container.new_damage();
-            event.container.set_new_damage(d * k);
+            event.container.set_new_damage((d + bonus) * k);
         }
         Flow::Continue
     }
