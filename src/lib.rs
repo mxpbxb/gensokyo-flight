@@ -18,7 +18,7 @@ use mod_api::{
 };
 
 use heart::Heart;
-use roster::{Kind, Special, Stats};
+use roster::{Kind, Perk, Special, Stats};
 
 /// The Gensokyo Portal's dimension.
 pub const GENSOKYO: &str = "gensokyo_portal:gensokyo";
@@ -68,6 +68,18 @@ static GROUNDLESS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::defaul
 static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
 static TICKS: AtomicU64 = AtomicU64::new(0);
+static PERKS: LazyLock<Mutex<HashMap<i32, Perk>>> = LazyLock::new(Default::default);
+/// Struck by Reisen's danmaku since the last tick: a mob loses its wits a moment, a player sees black.
+static STUNNED: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+/// Mobs Reisen stunned, and the tick they wake.
+static FROZEN: LazyLock<Mutex<Vec<(u32, u64)>>> = LazyLock::new(Default::default);
+const REISEN_SHOT: f32 = 1.1;
+const STUN_TICKS: u64 = 20;
+const BLIND_TICKS: i32 = 60;
+const LEAP_MIN: u8 = 4;
+const LEAP_MAX: u8 = 20;
+const LEAP_BASE: f32 = 0.52;
+const LEAP_PER: f32 = 0.03;
 
 /// Each player's heart, kept with them: its PE (below 0 in debt) and whether it has woken.
 static KEPT: AttachmentType<(f32, bool)> = AttachmentType {
@@ -164,6 +176,71 @@ fn on_charger(host: &dyn ServerHost, p: PlayerRef, at: Option<[f64; 3]>) -> bool
     })
 }
 
+/// Rabbits: Jump Boost I (and Tewi Luck I), hidden, kept topped up.
+fn rabbit_effects(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Perk) {
+    if !perk.rabbit() {
+        return;
+    }
+    let Some(living) = host.living(entity) else { return };
+    let mut effects = vec!["minecraft:jump_boost"];
+    if perk == Perk::Tewi {
+        effects.push("minecraft:luck");
+    }
+    for e in effects {
+        if let Some(key) = host.effect_key(e) {
+            living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, 0, true, false, false));
+        }
+    }
+}
+
+/// The player's perk as a tag (for other mods: Alice Dolls' hearts wait less for Tewi); others' gone.
+fn tag_perk(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Perk) {
+    let want = perk.tag();
+    let tags = entity.tags(host).unwrap_or_default();
+    for t in tags.iter().filter(|t| t.starts_with("gensokyo_flight.perk.") && Some(t.as_str()) != want) {
+        let _ = entity.remove_tag(host, t);
+    }
+    if let Some(w) = want
+        && !tags.iter().any(|t| t == w)
+    {
+        let _ = entity.add_tag(host, w);
+    }
+}
+
+fn stun(host: &mut dyn ServerHost, tick: u64) {
+    let hit: Vec<i32> = STUNNED.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+    let players = host.players().server_players();
+    for id in hit {
+        let Ok(id) = u32::try_from(id) else { continue };
+        let Some(e) = host.entity(id) else { continue };
+        if players.iter().any(|p| p.entity().id() == id) {
+            if let (Some(living), Some(key)) = (host.living(e), host.effect_key("minecraft:blindness")) {
+                living.add_effect(host, &mod_api::ActiveEffect::new(key, BLIND_TICKS, 0, false, true, true));
+            }
+        } else if let Some(mob) = host.mob(e) {
+            let already = FROZEN.lock().is_ok_and(|f| f.iter().any(|(m, _)| *m == id));
+            if already {
+                FROZEN.lock().ok().map(|mut f| f.iter_mut().filter(|(m, _)| *m == id).for_each(|(_, t)| *t = tick + STUN_TICKS));
+            } else if mob.no_ai(host) == Some(false) && mob.set_no_ai(host, true) {
+                FROZEN.lock().ok().map(|mut f| f.push((id, tick + STUN_TICKS)));
+            }
+        }
+    }
+    let woke: Vec<u32> = FROZEN
+        .lock()
+        .map(|mut f| {
+            let (due, keep): (Vec<_>, Vec<_>) = f.drain(..).partition(|(_, t)| *t <= tick);
+            *f = keep;
+            due.into_iter().map(|(m, _)| m).collect()
+        })
+        .unwrap_or_default();
+    for id in woke {
+        if let Some(mob) = host.entity(id).and_then(|e| host.mob(e)) {
+            let _ = mob.set_no_ai(host, false);
+        }
+    }
+}
+
 fn stats_of(player: u128) -> Stats {
     roster::stats(characters::of(player).as_deref())
 }
@@ -219,6 +296,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut groundless = HashSet::new();
     let mut focused = HashSet::new();
     let mut specials = HashMap::new();
+    let mut perks = HashMap::new();
+    stun(host, tick);
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
     s.fliers.retain(|k, _| online.contains(k));
@@ -315,8 +394,12 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             focused.insert(id);
         }
         specials.insert(id, stats.special);
+        let perk = Perk::of(characters::of(uuid).as_deref());
+        perks.insert(id, perk);
         if tick % 20 == 0 {
             tag_special(host, entity, stats.special);
+            tag_perk(host, entity, perk);
+            rabbit_effects(host, entity, perk);
         }
         if tick % 2 == 0 {
             let state = encode(&ClientState {
@@ -330,6 +413,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 locked: !endless && f.heart.locked > 0.0,
                 pe: if endless { stats.max } else { f.heart.shown() },
                 max: stats.max,
+                perk,
             });
             let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(state));
             f.sent = tick;
@@ -345,6 +429,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = SPECIALS.lock() {
         *g = specials;
+    }
+    if let Ok(mut g) = PERKS.lock() {
+        *g = perks;
     }
 }
 
@@ -426,6 +513,7 @@ struct ClientState {
     locked: bool,
     pe: f32,
     max: f32,
+    perk: Perk,
 }
 
 impl Default for Kind {
@@ -454,6 +542,7 @@ fn encode(s: &ClientState) -> Vec<u8> {
     ];
     b.extend_from_slice(&s.pe.to_le_bytes());
     b.extend_from_slice(&s.max.to_le_bytes());
+    b.push(s.perk.code());
     b
 }
 
@@ -473,6 +562,7 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         speed: f32::from(b[3]) / 100.0,
         pe: f32::from_le_bytes(b[4..8].try_into().ok()?),
         max: f32::from_le_bytes(b[8..12].try_into().ok()?),
+        perk: Perk::from_code(b.get(12).copied().unwrap_or(0)),
     })
 }
 
@@ -487,12 +577,35 @@ struct Client {
     /// The vertical speed this tick's flight wants, if forward or back is held.
     climb: Option<f32>,
     own: Option<i32>,
+    /// A rabbit holding jump on the ground: ticks held, and the leap to make on letting go.
+    charge: u8,
+    holding: bool,
+    leap: Option<f32>,
 }
 
 static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
 
 fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let Ok(mut c) = CLIENT.lock() else { return };
+    if c.state.perk.rabbit() && !c.state.on {
+        let grounded = host.local_player().and_then(|p| p.entity().on_ground(host)).unwrap_or(false);
+        if e.jump && grounded {
+            c.charge = (c.charge + 1).min(LEAP_MAX);
+            c.holding = true;
+            e.jump = false;
+        } else if !e.jump && c.holding {
+            if c.charge >= LEAP_MIN {
+                c.leap = Some(LEAP_BASE + LEAP_PER * f32::from(c.charge));
+            } else {
+                e.jump = true;
+            }
+            c.holding = false;
+            c.charge = 0;
+        } else if !grounded {
+            c.holding = false;
+            c.charge = 0;
+        }
+    }
     if !c.state.here {
         c.sprint_was = e.sprint;
         c.climb = None;
@@ -534,6 +647,11 @@ fn send_keys(host: &mut dyn ClientHost, toggle: bool, focus: bool) {
 
 fn client_tick(host: &mut dyn ClientHost) {
     let own = host.local_player().map(|p| p.entity().id() as i32);
+    let leap = CLIENT.lock().ok().and_then(|mut c| c.leap.take());
+    if let Some(v) = leap {
+        let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
+        host.push_player([0.0, v / 0.98 - vy, 0.0]);
+    }
     let (toggle, changed, focus, climb, on) = {
         let Ok(mut c) = CLIENT.lock() else { return };
         c.own = own;
@@ -741,6 +859,11 @@ impl mod_api::Hooks for Mod {
         if !melee && special == Special::Danmaku {
             k *= 1.0 + Special::Danmaku.share();
         }
+        let perk = PERKS.lock().ok().and_then(|p| p.get(&causing).copied()).unwrap_or_default();
+        if !melee && perk == Perk::Reisen {
+            k *= REISEN_SHOT;
+            STUNNED.lock().ok().map(|mut s| if s.len() < 64 { s.push(event.entity) });
+        }
         if k != 1.0 {
             let d = event.container.new_damage();
             event.container.set_new_damage(d * k);
@@ -815,6 +938,7 @@ mod tests {
             locked: true,
             pe: 12.5,
             max: 18.0,
+            perk: Perk::Reisen,
         };
         assert_eq!(decode(&encode(&s)), Some(s));
         assert_eq!(decode(&[1, 2]), None);

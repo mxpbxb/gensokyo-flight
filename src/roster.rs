@@ -153,6 +153,51 @@ pub struct Stats {
     pub kind: Kind,
     pub max: f32,
     pub special: Special,
+    /// Seconds off the wait after a spend before the heart fills (Tewi's luck).
+    pub wait_less: f32,
+}
+
+/// What a Lunatic character gets beyond the heart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Perk {
+    #[default]
+    None,
+    Tewi,
+    Reisen,
+}
+
+impl Perk {
+    pub fn of(character: Option<&str>) -> Self {
+        match character {
+            Some("lunatic:inaba_tewi") => Perk::Tewi,
+            Some("lunatic:reisen_udongein_inaba") => Perk::Reisen,
+            _ => Perk::None,
+        }
+    }
+
+    pub fn rabbit(self) -> bool {
+        matches!(self, Perk::Tewi | Perk::Reisen)
+    }
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Perk::Tewi,
+            2 => Perk::Reisen,
+            _ => Perk::None,
+        }
+    }
+
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            Perk::Tewi => Some("gensokyo_flight.perk.tewi"),
+            Perk::Reisen => Some("gensokyo_flight.perk.reisen"),
+            Perk::None => None,
+        }
+    }
 }
 
 impl Stats {
@@ -168,6 +213,7 @@ pub const DEFAULT: Stats = Stats {
     kind: Kind::Balanced,
     max: 20.0,
     special: Special::None,
+    wait_less: 0.0,
 };
 
 use Kind::*;
@@ -251,6 +297,7 @@ pub fn stats(character: Option<&str>) -> Stats {
             kind,
             max,
             special,
+            wait_less: if Perk::of(character) == Perk::Tewi { 1.0 } else { 0.0 },
         })
         .unwrap_or(DEFAULT)
 }
@@ -314,6 +361,23 @@ mod tests {
         }
         for s in [Special::None, Redline, Danmaku, Fe, Vexp, Puppeteer, Range] {
             assert_eq!(Special::from_code(s.code()), s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod perk_tests {
+    use super::*;
+
+    #[test]
+    fn the_rabbits_have_their_perks() {
+        assert_eq!(Perk::of(Some("lunatic:inaba_tewi")), Perk::Tewi);
+        assert!(Perk::of(Some("lunatic:reisen_udongein_inaba")).rabbit());
+        assert!(!Perk::of(Some("lunatic:cirno")).rabbit());
+        assert_eq!(stats(Some("lunatic:inaba_tewi")).wait_less, 1.0);
+        assert_eq!(stats(Some("lunatic:reisen_udongein_inaba")).wait_less, 0.0);
+        for p in [Perk::None, Perk::Tewi, Perk::Reisen] {
+            assert_eq!(Perk::from_code(p.code()), p);
         }
     }
 }

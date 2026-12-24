@@ -113,7 +113,7 @@ impl Heart {
             if self.pe >= stats.max {
                 self.dry = false;
             }
-        } else if self.idle >= stats.kind.wait_seconds() {
+        } else if self.idle >= (stats.kind.wait_seconds() - stats.wait_less).max(0.0) {
             self.pe = (self.pe + stats.rate() * seconds).min(stats.max);
         }
     }
