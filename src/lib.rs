@@ -2,6 +2,7 @@
 //! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
 
 mod boost;
+mod spare;
 pub mod characters;
 mod heart;
 mod motion;
@@ -81,6 +82,8 @@ static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static PERKS: LazyLock<Mutex<HashMap<i32, Perk>>> = LazyLock::new(Default::default);
+/// Entity ids: how much harder each player's danmaku strikes, from their heart.
+static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Each player's melee bonus from what they hold (`roster::WEAPON_BONUS`), by entity id.
 static WEAPON: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Struck by Reisen's danmaku since the last tick: a mob loses its wits a moment, a player sees black.
@@ -427,6 +430,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut perks = HashMap::new();
     let mut weapon = HashMap::new();
     let mut charged = HashMap::new();
+    let mut heartfelt = HashMap::new();
     stun(host, tick);
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
@@ -483,7 +487,11 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         if tick % 20 == 0 {
             let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
+            let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
+            spare::second(host, uuid, full, stats.rate());
+            spare::broom(host, p, stats.special == Special::Vexp);
         }
+        heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max));
         if f.on && !here {
             f.on = false;
             f.focus = false;
@@ -603,6 +611,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = CHARGED.lock() {
         *g = charged;
+    }
+    if let Ok(mut g) = HEARTFELT.lock() {
+        *g = heartfelt;
     }
 }
 
@@ -860,9 +871,6 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     let Some(s) = CLIENT.lock().ok().map(|c| c.state) else {
         return;
     };
-    if !s.here {
-        return;
-    }
     let [w, h] = draw.size();
     let left = (w / 2.0 - 91.0).round();
     let y = h - 59.0;
@@ -1051,6 +1059,9 @@ impl mod_api::Hooks for Mod {
         }
         if !melee && special == Special::Danmaku {
             k *= 1.0 + Special::Danmaku.share();
+        }
+        if !melee && let Some(share) = HEARTFELT.lock().ok().and_then(|h| h.get(&causing).copied()) {
+            k *= 1.0 + share;
         }
         let perk = PERKS.lock().ok().and_then(|p| p.get(&causing).copied()).unwrap_or_default();
         if !melee && let Some(level) = CHARGED.lock().ok().and_then(|c| c.get(&causing).copied()) {
