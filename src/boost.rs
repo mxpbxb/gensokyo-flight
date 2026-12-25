@@ -302,6 +302,11 @@ pub fn server_tick(host: &mut dyn ServerHost) {
     }
 }
 
+/// Whether the granting mod has `player` in its own form now (its heart, not theirs, counts).
+pub fn granted(host: &mut dyn ServerHost, player: u128) -> bool {
+    GRANT.get_existing(host, Holder::Player(player)).ok().flatten().is_some_and(|g| g.1)
+}
+
 /// From a boosting client: what its last ticks cost.
 pub fn spent(host: &mut dyn ServerHost, player: PlayerRef, bytes: &[u8]) {
     let Some(s) = Spent::decode(bytes) else { return };
