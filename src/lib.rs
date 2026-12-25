@@ -64,6 +64,14 @@ struct Server {
     fliers: HashMap<u128, Flier>,
     /// Flying for free, by command.
     free: HashSet<u128>,
+    /// Allowed to fly in the overworld too, by command.
+    overworld: HashSet<u128>,
+}
+
+pub const OVERWORLD: &str = "minecraft:overworld";
+
+fn flies_in(dimension: &str, overworld: bool) -> bool {
+    dimension == GENSOKYO || (overworld && dimension == OVERWORLD)
 }
 
 static SERVER: LazyLock<Mutex<Server>> = LazyLock::new(Default::default);
@@ -428,9 +436,10 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let entity = p.entity();
         let id = entity.id() as i32;
         let stats = stats_of(uuid);
-        let here = p.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
         let creative = is_creative(host, p);
         let endless = creative || s.free.contains(&uuid);
+        let wide = s.overworld.contains(&uuid);
+        let here = p.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
         let at = entity.position(host);
         let mut f = match s.fliers.get(&uuid) {
             Some(f) => *f,
@@ -446,23 +455,26 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 }
             }
         };
+        // PE Apples and given PE go into the heart in every mode.
+        if tick % 10 == 0 {
+            let eaten = APPLES
+                .get_existing(host, Holder::Player(uuid))
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            if eaten > 0 && APPLES.set(host, Holder::Player(uuid), 0).is_ok() {
+                f.heart.gain(eaten as f32 * apple_pe(&stats), &stats);
+            }
+            let gift = GIFTS.get_existing(host, Holder::Player(uuid)).ok().flatten().unwrap_or(0);
+            if gift > 0 && GIFTS.set(host, Holder::Player(uuid), 0).is_ok() {
+                f.heart.gain(gift as f32, &stats);
+            }
+        }
         // Creative (or free): flight never runs out and needs no woken heart, and the heart itself
         // is left as survival keeps it.
         if !endless {
             f.heart.tick(0.05, &stats);
             if tick % 10 == 0 {
-                let eaten = APPLES
-                    .get_existing(host, Holder::Player(uuid))
-                    .ok()
-                    .flatten()
-                    .unwrap_or(0);
-                if eaten > 0 && APPLES.set(host, Holder::Player(uuid), 0).is_ok() {
-                    f.heart.gain(eaten as f32 * apple_pe(&stats), &stats);
-                }
-                let gift = GIFTS.get_existing(host, Holder::Player(uuid)).ok().flatten().unwrap_or(0);
-                if gift > 0 && GIFTS.set(host, Holder::Player(uuid), 0).is_ok() {
-                    f.heart.gain(gift as f32, &stats);
-                }
                 if on_charger(host, p, at) && f.heart.pay_toll() {
                     let owed = TOLLS.get_existing(host, Holder::Player(uuid)).ok().flatten().unwrap_or(0);
                     let _ = TOLLS.set(host, Holder::Player(uuid), owed.saturating_add(heart::CHARGER_TOLL as i32));
@@ -564,7 +576,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 special: stats.special,
                 speed: stats.speed,
                 locked: !endless && f.heart.locked > 0.0,
-                pe: if endless { stats.max } else { f.heart.shown() },
+                pe: f.heart.shown(),
                 max: stats.max,
                 perk,
             });
@@ -631,12 +643,11 @@ fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
 fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
     let uuid = player.uuid();
     let stats = stats_of(uuid);
-    let here = player
-        .level(host)
-        .is_some_and(|l| l.dimension_id() == GENSOKYO);
     let creative = is_creative(host, player);
     let Ok(mut s) = SERVER.lock() else { return };
     let endless = creative || s.free.contains(&uuid);
+    let wide = s.overworld.contains(&uuid);
+    let here = player.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
     let mut f = s.fliers.get(&uuid).copied().unwrap_or_default();
     if toggle && here {
         if f.on {
@@ -877,7 +888,7 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     }
     let rows = max.div_ceil(20) as f32;
     let pe_text = if s.endless {
-        "∞".to_owned()
+        format!("∞  {:.0} / {:.0} PE", pe.floor(), s.max)
     } else {
         format!("{:.0} / {:.0} PE", pe.floor(), s.max)
     };
@@ -1063,10 +1074,13 @@ impl mod_api::Hooks for Mod {
         _: &mut dyn ServerHost,
         event: &mut mod_api::RegisterCommandsEvent<'_>,
     ) {
-        event.commands.push(mod_api::Command::op(
+        for line in [
             "thflight free <player:player> <free:boolean>",
-            2,
-        ));
+            "thflight free <player:player> <free:boolean> gensokyo",
+            "thflight free <player:player> <free:boolean> overworld",
+        ] {
+            event.commands.push(mod_api::Command::op(line, 2));
+        }
     }
 
     fn run_mod_command(
@@ -1090,18 +1104,25 @@ impl mod_api::Hooks for Mod {
         let (Some(p), Some(free)) = (player, free) else {
             return Flow::Continue;
         };
+        let overworld = c.literals.iter().any(|l| l == "overworld");
         if let Ok(mut s) = SERVER.lock() {
             if free {
                 s.free.insert(p.uuid());
+                if overworld {
+                    s.overworld.insert(p.uuid());
+                } else {
+                    s.overworld.remove(&p.uuid());
+                }
             } else {
                 s.free.remove(&p.uuid());
+                s.overworld.remove(&p.uuid());
             }
         }
         let name = p.name(host).unwrap_or_default();
-        let line = if free {
-            format!("{name} flies free in Gensokyo")
-        } else {
-            format!("{name}'s flight costs again")
+        let line = match (free, overworld) {
+            (true, true) => format!("{name} flies free in Gensokyo and the Overworld"),
+            (true, false) => format!("{name} flies free in Gensokyo"),
+            (false, _) => format!("{name}'s flight costs again, in Gensokyo only"),
         };
         let _ = p.tell(host, Text::literal(&line));
         Flow::Cancel
@@ -1111,6 +1132,14 @@ impl mod_api::Hooks for Mod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overworld_needs_the_command() {
+        assert!(flies_in(GENSOKYO, false));
+        assert!(!flies_in(OVERWORLD, false));
+        assert!(flies_in(OVERWORLD, true));
+        assert!(!flies_in("minecraft:the_nether", true));
+    }
 
     #[test]
     fn the_state_crosses_whole() {
