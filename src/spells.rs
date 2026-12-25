@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::{SERVER, characters, roster};
 
-/// PE a point of a spell's cost (a level or a hunger point) is worth.
-pub const PE_PER_POINT: f32 = 10.0;
+/// PE a point of a spell's cost (a level or a hunger point) is worth: small enough that the
+/// dearest spell fits the smallest heart (12 PE).
+pub const PE_PER_POINT: f32 = 2.5;
 /// What an awake heart pays of a spell's cost.
 pub const SAVING: f32 = 0.8;
 /// How much longer an awake heart's spells run.
@@ -130,7 +131,8 @@ mod tests {
 
     #[test]
     fn a_fifth_less_and_a_quarter_longer() {
-        assert_eq!(price(5), (40.0, 4.0));
+        assert_eq!(price(5), (10.0, 4.0));
+        assert_eq!(price(4).0, 8.0);
         assert_eq!(price(0), (0.0, 0.0));
         assert_eq!(cast_longer(7, "lunatic:gigantification", 400, true), Some(500));
         assert_eq!(cast_longer(7, "lunatic:gigantification", 500, true), None);
