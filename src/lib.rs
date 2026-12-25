@@ -350,6 +350,29 @@ fn unshion(host: &mut dyn ServerHost, p: PlayerRef) {
     }
 }
 
+/// PE given by command: into the heart as an apple's would be (a heart filled wakes), kept at
+/// once; what the heart then shows.
+fn give_pe(host: &mut dyn ServerHost, uuid: u128, amount: f32, stats: &Stats) -> f32 {
+    let Ok(mut s) = SERVER.lock() else { return 0.0 };
+    let heart = match s.fliers.get_mut(&uuid) {
+        Some(f) => &mut f.heart,
+        None => {
+            let (pe, awake) = KEPT
+                .get_existing(host, Holder::Player(uuid))
+                .ok()
+                .flatten()
+                .unwrap_or((0.0, false));
+            let f = s.fliers.entry(uuid).or_default();
+            f.heart = Heart::kept(pe, awake);
+            &mut f.heart
+        }
+    };
+    heart.gain(amount.max(0.0), stats);
+    let (pe, awake, shown) = (heart.pe, heart.awake, heart.shown());
+    let _ = KEPT.set(host, Holder::Player(uuid), (pe, awake));
+    shown
+}
+
 fn stats_of(player: u128) -> Stats {
     roster::stats(characters::of(player).as_deref())
 }
@@ -1029,6 +1052,10 @@ impl mod_api::Hooks for Mod {
             "thflight free <player:player> <free:boolean>",
             2,
         ));
+        event.commands.push(mod_api::Command::op(
+            "thflight pe <player:player> <amount:number>",
+            2,
+        ));
     }
 
     fn run_mod_command(
@@ -1042,12 +1069,26 @@ impl mod_api::Hooks for Mod {
         }
         let mut player = None;
         let mut free = None;
+        let mut amount = None;
         for a in &c.arguments {
             match &a.value {
                 mod_api::CommandArgumentValue::Player(p) => player = Some(*p),
                 mod_api::CommandArgumentValue::Boolean(b) => free = Some(*b),
+                mod_api::CommandArgumentValue::Number(n) => amount = Some(*n),
                 _ => {}
             }
+        }
+        if c.literals.get(1).map(String::as_str) == Some("pe") {
+            let (Some(p), Some(amount)) = (player, amount) else {
+                return Flow::Continue;
+            };
+            let uuid = p.uuid();
+            let stats = stats_of(uuid);
+            let shown = give_pe(host, uuid, amount as f32, &stats);
+            let name = p.name(host).unwrap_or_default();
+            let line = format!("{name}'s heart: {shown:.0} / {:.0} PE", stats.max);
+            let _ = p.tell(host, Text::literal(&line));
+            return Flow::Cancel;
         }
         let (Some(p), Some(free)) = (player, free) else {
             return Flow::Continue;
