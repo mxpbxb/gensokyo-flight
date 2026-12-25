@@ -1,6 +1,7 @@
 //! Gensokyo Flight: in Gensokyo, Ctrl takes you into the air. Your heart's PE and your food pay for
 //! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
 
+mod boost;
 pub mod characters;
 mod heart;
 mod motion;
@@ -905,7 +906,15 @@ impl mod_api::IPayloadHandler for Packet {
         bytes: mod_api::PayloadBytes,
         context: &mut dyn mod_api::IPayloadContext,
     ) -> Result<(), mod_api::PayloadHandleError> {
-        if self.0 == KEYS {
+        if self.0 == boost::SPENT {
+            if let (Ok(player), Ok(host)) = (context.player(), context.server_host()) {
+                boost::spent(host, player, &bytes.0);
+            }
+        } else if self.0 == boost::STATE {
+            if context.client_host().is_ok() {
+                boost::receive(&bytes.0);
+            }
+        } else if self.0 == KEYS {
             let toggle = bytes.0.first().is_some_and(|b| *b != 0);
             let focus = bytes.0.get(1).is_some_and(|b| *b != 0);
             if let Ok(player) = context.player() {
@@ -931,6 +940,12 @@ impl mod_api::Hooks for Mod {
         payloads
             .optional()
             .play_to_server(PayloadId(KEYS.into()), Arc::new(Packet(KEYS)));
+        payloads
+            .optional()
+            .play_to_client(PayloadId(boost::STATE.into()), Some(Arc::new(Packet(boost::STATE))));
+        payloads
+            .optional()
+            .play_to_server(PayloadId(boost::SPENT.into()), Arc::new(Packet(boost::SPENT)));
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
@@ -941,15 +956,24 @@ impl mod_api::Hooks for Mod {
             }
         ) {
             server_tick(host, TICKS.fetch_add(1, Ordering::Relaxed));
+            boost::server_tick(host);
         }
     }
 
     fn movement_input(&self, host: &dyn ClientHost, event: &mut mod_api::MovementInputEvent) {
-        movement_input(host, event);
+        if boost::active() {
+            boost::movement_input(host, event);
+        } else {
+            movement_input(host, event);
+        }
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut mod_api::ClientTickPostEvent) {
-        client_tick(host);
+        if boost::active() {
+            boost::client_tick(host);
+        } else {
+            client_tick(host);
+        }
     }
 
     fn render_gui_post(&self, _: &dyn ClientHost, event: &mut mod_api::RenderGuiPostEvent<'_>) {
