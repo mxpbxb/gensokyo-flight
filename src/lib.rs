@@ -1,6 +1,7 @@
 //! Gensokyo Flight: in Gensokyo, Caps Lock takes you into the air. Your heart's PE and your food pay for
 //! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
 
+mod abilities;
 mod boost;
 mod spare;
 pub mod characters;
@@ -445,6 +446,8 @@ fn set_armor(host: &mut dyn ServerHost, p: PlayerRef, f: &mut Flier) {
 fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let players = host.players().server_players();
     characters::online(players.iter().map(|p| p.uuid()).collect());
+    let with_characters: Vec<_> = players.iter().map(|p| (*p, characters::of(p.uuid()))).collect();
+    abilities::tick(host, &with_characters, tick);
     let mut groundless = HashSet::new();
     let mut focused = HashSet::new();
     let mut specials = HashMap::new();
@@ -1103,7 +1106,11 @@ impl mod_api::Hooks for Mod {
             k *= REISEN_SHOT;
             STUNNED.lock().ok().map(|mut s| if s.len() < 64 { s.push(event.entity) });
         }
-        let bonus = if melee { WEAPON.lock().ok().and_then(|w| w.get(&causing).copied()).unwrap_or(0.0) } else { 0.0 };
+        let bonus = if melee {
+            WEAPON.lock().ok().and_then(|w| w.get(&causing).copied()).unwrap_or(0.0) + abilities::melee_hit(causing, event.entity)
+        } else {
+            0.0
+        };
         if k != 1.0 || bonus != 0.0 {
             let d = event.container.new_damage();
             event.container.set_new_damage((d + bonus) * k);
