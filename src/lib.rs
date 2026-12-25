@@ -4,6 +4,7 @@
 
 mod boost;
 mod spare;
+pub mod spells;
 pub mod characters;
 mod heart;
 mod motion;
@@ -41,6 +42,9 @@ const ARMOR_ID: &str = "gensokyo_flight_native:focus_armor";
 /// Tags on each player for other mods to read: their heart's special (Touhou Items reads Range).
 pub const SPECIAL_TAG: &str = "gensokyo_flight.special.";
 pub const RANGE_TAG: &str = "gensokyo_flight.special.range";
+/// On each player whose heart is awake (it has been full once and fills by itself): Lunatic
+/// strengthens their character's perks and abilities.
+pub const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
 
 const STATE: &str = "gensokyo_flight_native:state";
 const KEYS: &str = "gensokyo_flight_native:keys";
@@ -380,11 +384,18 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let perk = Perk::of(characters::of(uuid).as_deref());
         if tick % 20 == 0 {
             tag_special(host, entity, stats.special);
+            let tagged = entity.tags(host).unwrap_or_default().iter().any(|t| t == AWAKE_TAG);
+            if f.heart.awake && !tagged {
+                let _ = entity.add_tag(host, AWAKE_TAG);
+            } else if !f.heart.awake && tagged {
+                let _ = entity.remove_tag(host, AWAKE_TAG);
+            }
         }
         if tick % 2 == 0 {
             let state = encode(&ClientState {
                 here,
                 hidden: boost::granted(host, uuid),
+                flash: spells::flashing(uuid),
                 on: f.on,
                 focus: f.focus,
                 endless,
@@ -486,6 +497,8 @@ struct ClientState {
     here: bool,
     /// Their heart is not shown: they are in another mod's form, with its own.
     hidden: bool,
+    /// A spell just paid PE: the heart shows a moment wherever they are.
+    flash: bool,
     on: bool,
     focus: bool,
     endless: bool,
@@ -516,7 +529,8 @@ fn encode(s: &ClientState) -> Vec<u8> {
         | u8::from(s.focus) << 2
         | u8::from(s.endless) << 3
         | u8::from(s.locked) << 4
-        | u8::from(s.hidden) << 5;
+        | u8::from(s.hidden) << 5
+        | u8::from(s.flash) << 6;
     let mut b = vec![
         flags,
         s.kind.code(),
@@ -541,6 +555,7 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         endless: f & 8 != 0,
         locked: f & 16 != 0,
         hidden: f & 32 != 0,
+        flash: f & 64 != 0,
         kind: Kind::from_code(b[1]),
         special: Special::from_code(b[2]),
         speed: f32::from(b[3]) / 100.0,
@@ -685,7 +700,7 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     let Some(s) = CLIENT.lock().ok().map(|c| c.state) else {
         return;
     };
-    if !s.here || s.hidden {
+    if !(s.here || s.flash) || s.hidden {
         return;
     }
     let [w, h] = draw.size();
@@ -713,6 +728,7 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
         format!("{:.0} / {:.0} PE", pe.floor(), s.max)
     };
     let mode = match (s.on, s.focus) {
+        _ if !s.here => "",
         (true, true) => " · FOCUS",
         (true, false) => " · FLYING",
         _ => " · Caps Lock: fly",
@@ -959,6 +975,7 @@ mod tests {
         let s = ClientState {
             here: true,
             hidden: false,
+            flash: true,
             on: true,
             focus: false,
             endless: false,
