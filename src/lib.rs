@@ -247,18 +247,24 @@ fn on_charger(host: &dyn ServerHost, p: PlayerRef, at: Option<[f64; 3]>) -> bool
 }
 
 /// Rabbits: Jump Boost I (and Tewi Luck I), hidden, kept topped up.
+/// A rabbit's constant gifts, kept as attribute bonuses so no effect shows for them: Jump Boost
+/// I's lift and safe fall, and for Tewi Luck I's luck.
 fn rabbit_effects(host: &mut dyn ServerHost, entity: mod_api::EntityRef, perk: Perk) {
-    if !perk.rabbit() {
-        return;
-    }
     let Some(living) = host.living(entity) else { return };
-    let mut effects = vec!["minecraft:jump_boost"];
-    if perk == Perk::Tewi {
-        effects.push("minecraft:luck");
-    }
-    for e in effects {
-        if let Some(key) = host.effect_key(e) {
-            living.add_effect(host, &mod_api::ActiveEffect::new(key, 60, 0, true, false, false));
+    let rabbit = perk.rabbit();
+    let gifts = [
+        ("gensokyo_flight_native:rabbit_jump", "minecraft:jump_strength", 0.1, rabbit),
+        ("gensokyo_flight_native:rabbit_fall", "minecraft:safe_fall_distance", 1.0, rabbit),
+        ("gensokyo_flight_native:tewi_luck", "minecraft:luck", 1.0, perk == Perk::Tewi),
+    ];
+    for (name, attribute, amount, on) in gifts {
+        let Some(id) = mod_api::Identifier::parse_namespaced(name) else { continue };
+        let has = living.attribute_modifiers(host, attribute).unwrap_or_default().iter().any(|m| m.id == id);
+        if on && !has {
+            let m = AttributeModifier::new(id, amount, AttributeOperation::AddValue);
+            let _ = living.replace_attribute_modifier(host, attribute, m, ModifierLifetime::Transient);
+        } else if !on && has {
+            let _ = living.remove_attribute_modifier(host, attribute, &id);
         }
     }
 }
@@ -1116,6 +1122,8 @@ impl mod_api::Hooks for Mod {
         } else {
             0.0
         };
+        let short = event.source.damage_type.rsplit(':').next().unwrap_or(event.source.damage_type);
+        k *= abilities::lucky(causing, melee, short == "arrow", short == "thrown" && event.source.direct == 0);
         if k != 1.0 || bonus != 0.0 {
             let d = event.container.new_damage();
             event.container.set_new_damage((d + bonus) * k);
