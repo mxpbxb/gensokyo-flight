@@ -21,6 +21,45 @@ pub struct Ability {
     pub lucky: Option<(f32, f32)>,
 }
 
+/// Tsukasa's rush: how long it runs and its recharge (from when it is used), in ticks.
+pub const RUSH_TICKS: u64 = 90 * 20;
+pub const RUSH_RECHARGE: u64 = 5 * 60 * 20;
+
+/// Each rush level: the hits landed in the rush it takes, the melee and shot lucky chances it
+/// gives, and the Weakness when the rush ends (amplifier, seconds).
+pub const RUSH_LEVELS: [(u32, f32, f32, i32, i32); 5] = [
+    (0, 0.20, 0.08, 1, 45),
+    (20, 0.25, 0.10, 1, 30),
+    (50, 0.30, 0.12, 0, 20),
+    (90, 0.35, 0.14, 0, 10),
+    (140, 0.40, 0.16, 0, 4),
+];
+
+/// The rush level (1-5) for `hits` landed.
+pub fn rush_level(hits: u32) -> usize {
+    RUSH_LEVELS.iter().rposition(|l| hits >= l.0).unwrap_or(0) + 1
+}
+
+/// The players in a rush: (the tick it began, hits landed), by entity id.
+static RUSHING: LazyLock<Mutex<HashMap<i32, (u64, u32)>>> = LazyLock::new(Default::default);
+/// When each player's rush is ready again (server tick), by player.
+static RUSH_READY: LazyLock<Mutex<HashMap<u128, u64>>> = LazyLock::new(Default::default);
+static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tsukasa uses her rush item: `Err` with the seconds left while it recharges.
+#[allow(dead_code)]
+pub fn start_rush(player: u128, entity: i32) -> Result<(), u64> {
+    let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
+    if let Some(ready) = RUSH_READY.lock().ok().and_then(|r| r.get(&player).copied())
+        && now < ready
+    {
+        return Err((ready - now).div_ceil(20));
+    }
+    RUSH_READY.lock().ok().map(|mut r| r.insert(player, now + RUSH_RECHARGE));
+    RUSHING.lock().ok().map(|mut r| r.insert(entity, (now, 0)));
+    Ok(())
+}
+
 /// What a lucky hit multiplies a hit's damage by.
 pub const LUCKY_HARM: f32 = 2.0;
 /// A volley (a burst, a spread) rolls for luck once: hits closer together than this are one.
@@ -91,9 +130,14 @@ fn roll() -> f32 {
 /// From the damage hook: what `hitter`'s hit is multiplied by for luck. A melee hit, or a shot:
 /// an arrow (`arrow`) or a danmaku shot (`danmaku`), one roll a volley; nothing else is lucky.
 pub fn lucky(hitter: i32, melee: bool, arrow: bool, danmaku: bool) -> f32 {
-    let Some((melee_chance, shot_chance)) = HOLDERS.lock().ok().and_then(|h| h.get(&hitter).copied()).and_then(|a| a.lucky) else {
+    let Some((mut melee_chance, mut shot_chance)) = HOLDERS.lock().ok().and_then(|h| h.get(&hitter).copied()).and_then(|a| a.lucky) else {
         return 1.0;
     };
+    let rush = RUSHING.lock().ok().and_then(|r| r.get(&hitter).copied());
+    if let Some((_, hits)) = rush {
+        let l = RUSH_LEVELS[rush_level(hits) - 1];
+        (melee_chance, shot_chance) = (l.1, l.2);
+    }
     let chance = if melee {
         melee_chance
     } else if arrow || danmaku {
@@ -107,6 +151,12 @@ pub fn lucky(hitter: i32, melee: bool, arrow: bool, danmaku: bool) -> f32 {
     } else {
         return 1.0;
     };
+    if rush.is_some()
+        && let Ok(mut r) = RUSHING.lock()
+        && let Some(e) = r.get_mut(&hitter)
+    {
+        e.1 += 1;
+    }
     if roll() >= chance {
         return 1.0;
     }
@@ -152,6 +202,8 @@ pub fn tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], 
     if let Ok(mut h) = HOLDERS.lock() {
         *h = holders;
     }
+    NOW.store(tick, std::sync::atomic::Ordering::Relaxed);
+    rush_tick(host, players, tick);
     let lucky: Vec<i32> = LUCKY.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
     for id in lucky {
         let Some((p, _)) = players.iter().find(|(p, _)| p.entity().id() as i32 == id) else { continue };
@@ -166,6 +218,30 @@ pub fn tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], 
         let Some(e) = u32::try_from(id).ok().and_then(|id| host.entity(id)) else { continue };
         if e.fire_immune(host) != Some(true) {
             let _ = e.set_remaining_fire_ticks(host, seconds * 20);
+        }
+    }
+}
+
+/// Rushes: the level on the action bar each second, and Weakness by level once one runs out.
+fn rush_tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], tick: u64) {
+    let rushes: Vec<(i32, (u64, u32))> = RUSHING.lock().map(|r| r.iter().map(|(k, v)| (*k, *v)).collect()).unwrap_or_default();
+    for (id, (began, hits)) in rushes {
+        let Some((p, _)) = players.iter().find(|(p, _)| p.entity().id() as i32 == id) else {
+            RUSHING.lock().ok().map(|mut r| r.remove(&id));
+            continue;
+        };
+        let level = rush_level(hits);
+        if tick >= began + RUSH_TICKS {
+            RUSHING.lock().ok().map(|mut r| r.remove(&id));
+            let (_, _, _, amp, secs) = RUSH_LEVELS[level - 1];
+            if let (Some(living), Some(key)) = (host.living(p.entity()), host.effect_key("minecraft:weakness")) {
+                living.add_effect(host, &mod_api::ActiveEffect::new(key, secs * 20, amp, false, true, true));
+            }
+            let _ = p.action_bar(host, mod_api::Text::literal(format!("Rush over at level {level}")));
+        } else if (tick - began) % 20 == 0 {
+            let left = (began + RUSH_TICKS - tick) / 20;
+            let next = RUSH_LEVELS.get(level).map_or(String::new(), |n| format!(" · {} hits to level {}", n.0 - hits, level + 1));
+            let _ = p.action_bar(host, mod_api::Text::literal(format!("Rush level {level} · {left}s{next}")));
         }
     }
 }
@@ -205,6 +281,8 @@ mod tests {
     fn only_what_was_asked() {
         assert_eq!(ABILITIES.len(), 3);
         assert!(of(Some("lunatic:kudamaki_tsukasa")).is_some_and(|a| a.lucky.is_some_and(|(m, s)| m > s)));
+        assert_eq!((rush_level(0), rush_level(19), rush_level(20), rush_level(139), rush_level(140), rush_level(999)), (1, 1, 2, 4, 5, 5));
+        assert!(RUSH_LEVELS.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1 && w[0].4 > w[1].4));
         let r: Vec<f32> = (0..1000).map(|_| roll()).collect();
         assert!(r.iter().all(|x| (0.0..1.0).contains(x)) && r.iter().filter(|x| **x < 0.15).count() > 80);
         assert!(of(Some("lunatic:yagokoro_eirin")).is_some_and(|a| a.group_heal.is_some_and(|g| g.2 == 1200)));
