@@ -46,8 +46,10 @@ static RUSHING: LazyLock<Mutex<HashMap<i32, (u64, u32)>>> = LazyLock::new(Defaul
 static RUSH_READY: LazyLock<Mutex<HashMap<u128, u64>>> = LazyLock::new(Default::default);
 static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The tag Touhou Items puts on a player who used Tsukasa's note.
+const RUSH_ASKED: &str = "gensokyo_flight.rush_asked";
+
 /// Tsukasa uses her rush item: `Err` with the seconds left while it recharges.
-#[allow(dead_code)]
 pub fn start_rush(player: u128, entity: i32) -> Result<(), u64> {
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(ready) = RUSH_READY.lock().ok().and_then(|r| r.get(&player).copied())
@@ -203,6 +205,27 @@ pub fn tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], 
         *h = holders;
     }
     NOW.store(tick, std::sync::atomic::Ordering::Relaxed);
+    for (p, character) in players {
+        let entity = p.entity();
+        if !entity.tags(host).unwrap_or_default().iter().any(|t| t == RUSH_ASKED) {
+            continue;
+        }
+        let _ = entity.remove_tag(host, RUSH_ASKED);
+        let text = if of(character.as_deref()).is_none_or(|a| a.lucky.is_none()) {
+            "Only Tsukasa can use this".to_owned()
+        } else {
+            match start_rush(p.uuid(), entity.id() as i32) {
+                Ok(()) => {
+                    if let (Some(level), Some(at)) = (entity.level(host), entity.position(host)) {
+                        level.play_sound(host, "minecraft:entity.fox.screech", at, mod_api::SoundSource::Players, 1.0, 1.2);
+                    }
+                    "Rush! 90 seconds of luck".to_owned()
+                }
+                Err(left) => format!("Rush recharging: {}:{:02}", left / 60, left % 60),
+            }
+        };
+        let _ = p.action_bar(host, mod_api::Text::literal(text));
+    }
     rush_tick(host, players, tick);
     let lucky: Vec<i32> = LUCKY.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
     for id in lucky {
