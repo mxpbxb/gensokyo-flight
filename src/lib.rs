@@ -147,6 +147,27 @@ fn decode_heart(data: &Compound) -> Result<(f32, bool), AttachmentError> {
     }
 }
 
+/// The heart's PE and its most, each second, for Kappa Tech's heart item to show.
+static SHOWN: AttachmentType<(i32, i32)> = AttachmentType {
+    namespace: "gensokyo_flight_native",
+    name: "heart_shown",
+    default: || (0, 0),
+    codec: Some(AttachmentCodec { encode: encode_shown, decode: decode_shown }),
+    copy_on_death: true,
+    sync: false,
+};
+
+fn encode_shown(s: &(i32, i32)) -> Result<Compound, AttachmentError> {
+    Ok([("pe".into(), Tag::Int(s.0)), ("max".into(), Tag::Int(s.1))].into())
+}
+
+fn decode_shown(data: &Compound) -> Result<(i32, i32), AttachmentError> {
+    match (data.get(&"pe".into()), data.get(&"max".into())) {
+        (Some(Tag::Int(pe)), Some(Tag::Int(max))) => Ok((*pe, *max)),
+        _ => Err(AttachmentError::Decode),
+    }
+}
+
 /// PE Apples eaten (Kappa Tech counts them here): taken into the heart.
 static APPLES: AttachmentType<i32> = AttachmentType {
     namespace: "kappa_tech",
@@ -487,6 +508,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         if tick % 20 == 0 {
             let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
+            let _ = SHOWN.set(host, Holder::Player(uuid), (f.heart.shown().floor() as i32, stats.max.round() as i32));
             let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
             spare::second(host, uuid, full, stats.rate());
             spare::broom(host, p, stats.special == Special::Vexp);
