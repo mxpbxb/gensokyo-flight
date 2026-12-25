@@ -1,5 +1,8 @@
-//! What Lunatic characters can do beyond their heart and perk, as asked for: Eirin's group heal and
-//! Mokou's burning hits, Tsukasa's lucky hits. One row a character in [`ABILITIES`].
+//! What Lunatic characters can do beyond their heart and perk, as asked for: Eirin's group heal,
+//! Mokou's burning hits and flames, Tsukasa's lucky hits and rush. One row a character in
+//! [`ABILITIES`]. The heal, the flames and the rush are spells on Lunatic's Magic page: this mod's
+//! `horizon/magic.json` defines them, and casting one puts its marker effect on the caster, which
+//! [`tick`] sees and acts on.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -13,8 +16,8 @@ pub struct Ability {
     pub about: &'static str,
     /// Seconds her melee hits set them burning (no fire is placed, so none spreads).
     pub ignite: i32,
-    /// A big heal on a recharge: (blocks, health, recharge in ticks). It goes off when anyone near
-    /// her is hurt: players (her too), passive animals and Alice dolls.
+    /// A big heal on a recharge, cast from the Magic page: (blocks, health, recharge in ticks), for
+    /// players (her too), passive animals and Alice dolls.
     pub group_heal: Option<(f64, f32, u64)>,
     /// Lucky hits, Vault Hunters' way: the chance (0-1) a melee hit, and an arrow or a single
     /// danmaku shot, does [`LUCKY_HARM`] times its damage.
@@ -62,6 +65,30 @@ pub fn start_rush(player: u128, entity: i32) -> Result<(), u64> {
     Ok(())
 }
 
+/// The spells' marker effects, as `horizon/magic.json` names them.
+pub const HEAL_SPELL: &str = "gensokyo_flight_native:group_heal";
+pub const FLAMES_SPELL: &str = "gensokyo_flight_native:phoenix_flames";
+pub const RUSH_SPELL: &str = "gensokyo_flight_native:lucky_rush";
+/// Mokou's flames: how long her shots set things burning, and for how long each burns (seconds).
+pub const FLAMES_TICKS: u64 = 30 * 20;
+pub const FLAMES_BURN: i32 = 4;
+
+/// Each player's spell markers seen last tick, so a cast is acted on once.
+static MARKED: LazyLock<Mutex<std::collections::HashSet<(u128, &'static str)>>> = LazyLock::new(Default::default);
+/// Mokou in her flames, until which tick, by entity id.
+static FLAMING: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
+
+/// From the damage hook: `hitter`'s shot hit `hit`. Mokou's flames set it burning.
+pub fn shot_hit(hitter: i32, hit: i32) {
+    let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
+    if FLAMING.lock().ok().and_then(|f| f.get(&hitter).copied()).is_some_and(|until| now < until)
+        && let Ok(mut h) = HITS.lock()
+        && h.len() < 64
+    {
+        h.push((hit, FLAMES_BURN));
+    }
+}
+
 /// What a lucky hit multiplies a hit's damage by.
 pub const LUCKY_HARM: f32 = 2.0;
 /// A volley (a burst, a spread) rolls for luck once: hits closer together than this are one.
@@ -70,21 +97,21 @@ const VOLLEY: std::time::Duration = std::time::Duration::from_millis(250);
 pub const ABILITIES: &[Ability] = &[
     Ability {
         character: "lunatic:fujiwara_no_mokou",
-        about: "Her melee hits set things on fire",
+        about: "Her melee hits set things on fire; Phoenix Flames (Magic page) sets her shots burning for 30 seconds",
         ignite: 5,
         group_heal: None,
         lucky: None,
     },
     Ability {
         character: "lunatic:yagokoro_eirin",
-        about: "A big heal for everyone near her, every 60 seconds",
+        about: "Group Heal (Magic page): a big heal for everyone near her, every 60 seconds",
         ignite: 0,
         group_heal: Some((10.0, 10.0, 1200)),
         lucky: None,
     },
     Ability {
         character: "lunatic:kudamaki_tsukasa",
-        about: "Lucky hits: now and then a hit does double, mostly in melee",
+        about: "Lucky hits: now and then a hit does double, mostly in melee; Lucky Rush (Magic page) for 90 seconds",
         ignite: 0,
         group_heal: None,
         lucky: Some((0.15, 0.05)),
@@ -176,35 +203,12 @@ pub fn tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], 
         let Some(a) = of(character.as_deref()) else { continue };
         let entity = p.entity();
         holders.insert(entity.id() as i32, a);
-        if let Some((range, heal, recharge)) = a.group_heal
-            && tick % 10 == 0
-            && READY_AT.lock().ok().and_then(|r| r.get(&p.uuid()).copied()).is_none_or(|t| tick >= t)
-        {
-            let near = near(host, entity, range);
-            let hurt = near.iter().any(|e| {
-                host.living(*e).is_some_and(|l| match (l.health(host), l.max_health(host)) {
-                    (Some(h), Some(m)) => h > 0.0 && h < m,
-                    _ => false,
-                })
-            });
-            if hurt {
-                for e in near {
-                    if let Some(living) = host.living(e)
-                        && living.health(host).is_some_and(|h| h > 0.0)
-                    {
-                        living.heal(host, heal);
-                    }
-                }
-                if let Ok(mut r) = READY_AT.lock() {
-                    r.insert(p.uuid(), tick + recharge);
-                }
-            }
-        }
     }
     if let Ok(mut h) = HOLDERS.lock() {
         *h = holders;
     }
     NOW.store(tick, std::sync::atomic::Ordering::Relaxed);
+    spells(host, players, tick);
     for (p, character) in players {
         let entity = p.entity();
         if !entity.tags(host).unwrap_or_default().iter().any(|t| t == RUSH_ASKED) {
@@ -241,6 +245,78 @@ pub fn tick(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], 
         let Some(e) = u32::try_from(id).ok().and_then(|id| host.entity(id)) else { continue };
         if e.fire_immune(host) != Some(true) {
             let _ = e.set_remaining_fire_ticks(host, seconds * 20);
+        }
+    }
+}
+
+/// The Magic page's spells, cast: each marker effect newly on a player does its spell once.
+fn spells(host: &mut dyn ServerHost, players: &[(PlayerRef, Option<String>)], tick: u64) {
+    let mut now = std::collections::HashSet::new();
+    for (p, character) in players {
+        let Some(living) = host.living(p.entity()) else { continue };
+        for spell in [HEAL_SPELL, FLAMES_SPELL, RUSH_SPELL] {
+            let Some(key) = host.effect_key(spell) else { continue };
+            if living.effect(host, key).is_none() {
+                continue;
+            }
+            now.insert((p.uuid(), spell));
+            if MARKED.lock().is_ok_and(|m| m.contains(&(p.uuid(), spell))) {
+                continue;
+            }
+            let text = cast(host, *p, of(character.as_deref()), spell, tick);
+            let _ = p.action_bar(host, mod_api::Text::literal(text));
+        }
+    }
+    if let Ok(mut m) = MARKED.lock() {
+        *m = now;
+    }
+}
+
+fn cast(host: &mut dyn ServerHost, p: PlayerRef, a: Option<&'static Ability>, spell: &str, tick: u64) -> String {
+    let entity = p.entity();
+    let sound = |host: &mut dyn ServerHost, id: &str, pitch: f32| {
+        if let (Some(level), Some(at)) = (entity.level(host), entity.position(host)) {
+            level.play_sound(host, id, at, mod_api::SoundSource::Players, 1.0, pitch);
+        }
+    };
+    match spell {
+        HEAL_SPELL => {
+            let Some((range, heal, recharge)) = a.and_then(|a| a.group_heal) else { return "Only Eirin can cast this".into() };
+            if let Some(ready) = READY_AT.lock().ok().and_then(|r| r.get(&p.uuid()).copied())
+                && tick < ready
+            {
+                return format!("Group heal recharging: {}s", (ready - tick).div_ceil(20));
+            }
+            for e in near(host, entity, range) {
+                if let Some(living) = host.living(e)
+                    && living.health(host).is_some_and(|h| h > 0.0)
+                {
+                    living.heal(host, heal);
+                }
+            }
+            READY_AT.lock().ok().map(|mut r| r.insert(p.uuid(), tick + recharge));
+            sound(host, "minecraft:block.beacon.power_select", 1.4);
+            "Group heal!".into()
+        }
+        FLAMES_SPELL => {
+            if a.is_none_or(|a| a.ignite == 0) {
+                return "Only Mokou can cast this".into();
+            }
+            FLAMING.lock().ok().map(|mut f| f.insert(entity.id() as i32, tick + FLAMES_TICKS));
+            sound(host, "minecraft:item.firecharge.use", 0.8);
+            "Phoenix flames: 30 seconds of burning shots".into()
+        }
+        _ => {
+            if a.is_none_or(|a| a.lucky.is_none()) {
+                return "Only Tsukasa can cast this".into();
+            }
+            match start_rush(p.uuid(), entity.id() as i32) {
+                Ok(()) => {
+                    sound(host, "minecraft:entity.fox.screech", 1.2);
+                    "Rush! 90 seconds of luck".into()
+                }
+                Err(left) => format!("Rush recharging: {}:{:02}", left / 60, left % 60),
+            }
         }
     }
 }

@@ -1124,6 +1124,9 @@ impl mod_api::Hooks for Mod {
         };
         let short = event.source.damage_type.rsplit(':').next().unwrap_or(event.source.damage_type);
         k *= abilities::lucky(causing, melee, short == "arrow", short == "thrown" && event.source.direct == 0);
+        if !melee {
+            abilities::shot_hit(causing, event.entity);
+        }
         if k != 1.0 || bonus != 0.0 {
             let d = event.container.new_damage();
             event.container.set_new_damage((d + bonus) * k);
