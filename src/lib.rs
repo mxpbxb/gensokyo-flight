@@ -892,34 +892,40 @@ fn receive(bytes: &[u8]) {
 
 /// The heart over the hotbar, in Gensokyo or flying: a pip a PE, and the PE it holds. Never its
 /// kind or special.
+const STAR_EMPTY: &str = "gensokyo_flight_native:gui/pe_star_container";
+const STAR_FULL: &str = "gensokyo_flight_native:gui/pe_star_full";
+const STAR_HALF: &str = "gensokyo_flight_native:gui/pe_star_half";
+const STAR: f32 = 7.0;
+const STAR_ROW: usize = 20;
+
+/// The heart over the hotbar, as purple stars, one a PE: only where you can fly (Gensokyo, or the
+/// Overworld when `/thflight free … overworld` allows it).
 fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     let Some(s) = CLIENT.lock().ok().map(|c| c.state) else {
         return;
     };
+    if !s.here {
+        return;
+    }
     let [w, h] = draw.size();
     let left = (w / 2.0 - 91.0).round();
     let y = h - 59.0;
     let max = s.max.round().max(1.0) as usize;
     let pe = s.pe;
+    let tint = s.locked.then_some(0xFFFF_6060);
     for k in 0..max {
-        let row = (k / 20) as f32;
-        let col = (k % 20) as f32;
-        let px = left + col * 9.1;
-        let py = y - row * 6.0;
-        draw.fill([px, py, 8.0, 4.0], 0xFF10_1830);
-        let part = (pe - k as f32).clamp(0.0, 1.0);
-        if part > 0.0 {
-            let colour = if s.locked {
-                0xFFFF_5050
-            } else if s.endless {
-                0xFFE0_A0FF
-            } else {
-                0xFF55_C8FF
-            };
-            draw.fill([px + 0.5, py + 0.5, 7.0 * part, 3.0], colour);
+        let px = left + (k % STAR_ROW) as f32 * (STAR + 2.0);
+        let py = y - (k / STAR_ROW) as f32 * (STAR + 1.0);
+        let at = [px, py, STAR, STAR];
+        draw.sprite(STAR_EMPTY, [0.0, 0.0, STAR, STAR], at, None);
+        let held = pe - k as f32;
+        if held >= 0.75 {
+            draw.sprite(STAR_FULL, [0.0, 0.0, STAR, STAR], at, tint);
+        } else if held >= 0.25 {
+            draw.sprite(STAR_HALF, [0.0, 0.0, STAR, STAR], at, tint);
         }
     }
-    let rows = max.div_ceil(20) as f32;
+    let rows = max.div_ceil(STAR_ROW) as f32;
     let pe_text = if s.endless {
         format!("∞  {:.0} / {:.0} PE", pe.floor(), s.max)
     } else {
@@ -934,8 +940,8 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     let label = format!("Heart {pe_text}{mode}");
     draw.text(
         &label,
-        [left, y - 6.0 * rows - 6.0],
-        if s.locked { 0xFFFF_7070 } else { 0xFF7F_D8FF },
+        [left, y - (STAR + 1.0) * (rows - 1.0) - 10.0],
+        if s.locked { 0xFFFF_7070 } else { 0xFFE8_9CFF },
         true,
     );
 }

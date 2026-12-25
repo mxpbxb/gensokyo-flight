@@ -256,7 +256,7 @@ use Kind::*;
 use Special::{Danmaku, Fe, Puppeteer, Range, Redline, Vexp};
 
 /// (character, speed, heart, PE, special), as approved.
-pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
+pub const ROSTER: [(&str, f32, Kind, f32, Special); 47] = [
     ("lunatic:hakurei_reimu", 1.00, Balanced, 22.0, Danmaku),
     ("lunatic:kirisame_marisa", 1.20, Quick, 16.0, Danmaku),
     ("lunatic:kazami_yuuka", 0.85, Deep, 38.0, Special::None),
@@ -323,6 +323,11 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 42] = [
     ("lunatic:clownpiece", 1.10, Fairy, 14.0, Special::None),
     ("lunatic:junko", 1.00, Heavy, 48.0, Danmaku),
     ("lunatic:kudamaki_tsukasa", 1.05, Quick, 16.0, Special::None),
+    ("lunatic:rumia", 1.00, Quick, 14.0, Special::None),
+    ("lunatic:yagokoro_eirin", 0.95, Deep, 40.0, Special::None),
+    ("lunatic:moriya_suwako", 0.90, Heavy, 44.0, Special::None),
+    ("lunatic:tatara_kogasa", 1.05, Balanced, 18.0, Special::None),
+    ("lunatic:kijin_seija", 1.15, Quick, 16.0, Special::None),
 ];
 
 pub fn stats(character: Option<&str>) -> Stats {
