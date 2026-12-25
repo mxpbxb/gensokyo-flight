@@ -157,7 +157,8 @@ pub struct Stats {
     pub wait_less: f32,
 }
 
-/// What a Lunatic character gets beyond the heart.
+/// Which character is which, for what Flight itself does with it: the rabbits' charged leap and
+/// Tewi's heart. Their perks are Lunatic's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Perk {
     #[default]
@@ -168,26 +169,6 @@ pub enum Perk {
     Mokou,
     Momiji,
     Shion,
-}
-
-/// Extra melee damage a character does with a kind of weapon: (character, the item id ends with,
-/// damage added). Add a row to give someone more.
-pub const WEAPON_BONUS: &[(Perk, &str, f32)] = &[(Perk::Momiji, "_sword", 2.0)];
-
-/// Health a character heals on her own, and how often (ticks), over any other regeneration.
-/// Kaguya's is what a full saturation bar gives; Mokou's half of it.
-pub const REGEN: &[(Perk, f32, u64)] = &[(Perk::Kaguya, 1.0, 10), (Perk::Mokou, 1.0, 20)];
-
-/// Max health a character has over her Lunatic health (2 is a heart).
-pub const EXTRA_HEALTH: &[(Perk, f64)] = &[(Perk::Tewi, 2.0)];
-
-pub fn extra_health(perk: Perk) -> f64 {
-    EXTRA_HEALTH.iter().filter(|r| r.0 == perk).map(|r| r.1).sum()
-}
-
-/// The melee bonus `perk` gets with `item` in hand.
-pub fn weapon_bonus(perk: Perk, item: &str) -> f32 {
-    WEAPON_BONUS.iter().filter(|(p, end, _)| *p == perk && item.ends_with(end)).map(|r| r.2).sum()
 }
 
 impl Perk {
@@ -220,18 +201,6 @@ impl Perk {
             5 => Perk::Momiji,
             6 => Perk::Shion,
             _ => Perk::None,
-        }
-    }
-
-    pub fn tag(self) -> Option<&'static str> {
-        match self {
-            Perk::Tewi => Some("gensokyo_flight.perk.tewi"),
-            Perk::Reisen => Some("gensokyo_flight.perk.reisen"),
-            Perk::Kaguya => Some("gensokyo_flight.perk.kaguya"),
-            Perk::Mokou => Some("gensokyo_flight.perk.mokou"),
-            Perk::Momiji => Some("gensokyo_flight.perk.momiji"),
-            Perk::Shion => Some("gensokyo_flight.perk.shion"),
-            Perk::None => None,
         }
     }
 }
@@ -417,11 +386,6 @@ mod perk_tests {
         assert!(!Perk::of(Some("lunatic:cirno")).rabbit());
         assert_eq!(stats(Some("lunatic:inaba_tewi")).wait_less, 1.0);
         assert_eq!(stats(Some("lunatic:reisen_udongein_inaba")).wait_less, 0.0);
-        assert_eq!(extra_health(Perk::Tewi), 2.0);
-        assert_eq!(extra_health(Perk::Reisen), 0.0);
-        assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_sword"), 2.0);
-        assert_eq!(weapon_bonus(Perk::Momiji, "minecraft:iron_axe"), 0.0);
-        assert_eq!(weapon_bonus(Perk::Tewi, "minecraft:iron_sword"), 0.0);
         for p in [Perk::None, Perk::Tewi, Perk::Reisen, Perk::Kaguya, Perk::Mokou, Perk::Momiji, Perk::Shion] {
             assert_eq!(Perk::from_code(p.code()), p);
         }
