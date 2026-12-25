@@ -1,4 +1,4 @@
-//! Gensokyo Flight: in Gensokyo, Ctrl takes you into the air. Your heart's PE and your food pay for
+//! Gensokyo Flight: in Gensokyo, Caps Lock takes you into the air. Your heart's PE and your food pay for
 //! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
 
 mod boost;
@@ -650,7 +650,7 @@ fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
         )
 }
 
-/// From a client: Ctrl pressed (toggle), and whether Shift is held.
+/// From a client: Caps Lock pressed (toggle), and whether Shift is held.
 fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
     let uuid = player.uuid();
     let stats = stats_of(uuid);
@@ -750,9 +750,9 @@ fn decode(b: &[u8]) -> Option<ClientState> {
 #[derive(Default)]
 struct Client {
     state: ClientState,
-    sprint_was: bool,
+    caps_was: bool,
     focus_sent: bool,
-    /// Ctrl pressed, and Shift pressed or let go: to send.
+    /// Caps Lock pressed, and Shift pressed or let go: to send.
     toggle: bool,
     focus_changed: bool,
     /// The vertical speed this tick's flight wants, if forward or back is held.
@@ -787,17 +787,20 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
             c.charge = 0;
         }
     }
+    let caps = host.is_key_down(boost::CAPS_LOCK);
+    let pressed = caps && !c.caps_was;
+    c.caps_was = caps;
     if !c.state.here {
-        c.sprint_was = e.sprint;
         c.climb = None;
         return;
     }
-    // In Gensokyo Ctrl is flight, not sprinting.
-    if e.sprint && !c.sprint_was {
+    // In Gensokyo Caps Lock is flight; Ctrl sprints on the ground, as anywhere.
+    if pressed {
         c.toggle = true;
     }
-    c.sprint_was = e.sprint;
-    e.sprint = false;
+    if c.state.on {
+        e.sprint = false;
+    }
     if !c.state.on {
         c.climb = None;
         return;
@@ -903,7 +906,7 @@ fn draw_hud(draw: &mut dyn mod_api::DrawContext) {
     let mode = match (s.on, s.focus) {
         (true, true) => " · FOCUS",
         (true, false) => " · FLYING",
-        _ => " · Ctrl: fly",
+        _ => " · Caps Lock: fly",
     };
     // Only the heart and what it holds: its kind and special stay hidden.
     let label = format!("Heart {pe_text}{mode}");

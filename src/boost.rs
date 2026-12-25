@@ -228,7 +228,7 @@ pub const STATE: &str = "gensokyo_flight_native:boost";
 pub const SPENT: &str = "gensokyo_flight_native:boost_spent";
 const ASSAULT_TAG: &str = "gensokyo_flight.assault";
 const KICKED_TAG: &str = "gensokyo_flight.kicked";
-const CAPS_LOCK: &str = "key.keyboard.caps.lock";
+pub(crate) const CAPS_LOCK: &str = "key.keyboard.caps.lock";
 
 /// What the granting mod allows: the PE that can be spent now, and whether the boost is on.
 static GRANT: AttachmentType<(i32, bool)> = AttachmentType {
@@ -343,7 +343,7 @@ pub fn receive(bytes: &[u8]) {
     }
 }
 
-/// Whether the boost is this client's flight now (and Gensokyo's own Ctrl flight stands aside).
+/// Whether the boost is this client's flight now (and Gensokyo's own Caps Lock flight stands aside).
 pub fn active() -> bool {
     CLIENT.lock().is_ok_and(|c| c.on)
 }
