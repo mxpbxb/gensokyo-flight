@@ -99,6 +99,23 @@ static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default:
 static TICKS: AtomicU64 = AtomicU64::new(0);
 /// Entity ids: how much harder each player's danmaku strikes, from their heart.
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
+/// Lunatic's character weapons: out of heart flight, each hit with one held spends a little PE for
+/// a little more damage, until the heart runs dry and has to refill.
+const PE_ITEMS: [&str; 3] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan"];
+const PE_ITEM_BONUS: f32 = 0.05;
+const PE_ITEM_COST: f32 = 0.5;
+/// Entity ids holding one with PE to give, and their hits since the last tick.
+static PE_ARMED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+
+fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
+    let Some(living) = host.living(entity) else { return false };
+    [mod_api::EquipmentSlot::MainHand, mod_api::EquipmentSlot::OffHand].into_iter().any(|slot| {
+        living
+            .equipment(host, slot)
+            .is_some_and(|s| PE_ITEMS.contains(&s.item().id(host).as_str()))
+    })
+}
 /// A rabbit's charged leap: jump taps are plain jumps, at once. Held on the ground half a second
 /// (10 ticks) it is a leap, growing for a second more.
 const LEAP_MIN: u8 = 10;
@@ -339,6 +356,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut focused = HashSet::new();
     let mut specials = HashMap::new();
     let mut heartfelt = HashMap::new();
+    let mut armed = HashSet::new();
+    let hits: Vec<i32> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
     s.fliers.retain(|k, _| online.contains(k));
@@ -400,6 +419,15 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
             spare::second(host, uuid, full, stats.rate(), f.on && stats.special == Special::Vexp);
             spare::broom(host, p, f.on && stats.special == Special::Vexp);
+        }
+        if !f.on && f.heart.usable() && holds_pe_item(host, entity) {
+            let n = hits.iter().filter(|h| **h == id).count();
+            if n > 0 && !endless {
+                f.heart.spend(PE_ITEM_COST * n as f32, &stats);
+            }
+            if f.heart.usable() {
+                armed.insert(id);
+            }
         }
         if f.on && form == Form::Giant {
             f.on = false;
@@ -513,6 +541,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = HEARTFELT.lock() {
         *g = heartfelt;
+    }
+    if let Ok(mut g) = PE_ARMED.lock() {
+        *g = armed;
     }
 }
 
@@ -1054,6 +1085,10 @@ impl mod_api::Hooks for Mod {
         }
         if !melee && let Some(share) = HEARTFELT.lock().ok().and_then(|h| h.get(&causing).copied()) {
             k *= 1.0 + share;
+        }
+        if PE_ARMED.lock().is_ok_and(|a| a.contains(&causing)) {
+            k *= 1.0 + PE_ITEM_BONUS;
+            PE_HITS.lock().ok().map(|mut h| if h.len() < 256 { h.push(causing) });
         }
         if k != 1.0 {
             let d = event.container.new_damage();
