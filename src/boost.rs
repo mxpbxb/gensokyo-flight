@@ -111,14 +111,6 @@ pub(crate) struct Flight {
     assault_sent: bool,
 }
 
-/// The push for a tick of falling with W, A, S or D held and no flight: down no faster than a slow
-/// drift, carried the way the keys point.
-pub(crate) fn glide(v: [f32; 3], yaw: f32, forward: i8, left: i8) -> [f32; 3] {
-    let d = flat(yaw, f32::from(forward), f32::from(left));
-    let fall = if v[1] < SLOW_FALL { SLOW_FALL / 0.98 + 0.08 - v[1] } else { 0.0 };
-    [d[0] * HOVER / 0.91 - v[0], fall, d[2] * HOVER / 0.91 - v[2]]
-}
-
 fn flat(yaw: f32, forward: f32, left: f32) -> [f32; 3] {
     let y = yaw.to_radians();
     let (s, c) = y.sin_cos();
@@ -570,35 +562,12 @@ mod tests {
     }
 
     #[test]
-    fn wasd_alone_glides_down_and_space_is_not_needed() {
-        let mut f = Flight::default();
-        for (fw, l) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            f.keys(ask(fw, l, false), false, false, 0.0);
-            let v = from_move([0.0, -0.4, 0.0]);
-            let p = f.push(v, 0.0).unwrap();
-            let vy = (v[1] + p[1] - 0.08) * 0.98;
-            assert!((vy - SLOW_FALL).abs() < 1.0e-4, "{fw},{l}: {vy}");
-            assert!(p[0].abs() + p[2].abs() > 0.1, "{fw},{l} carries the glide that way");
-        }
-    }
-
-    #[test]
     fn falling_or_rising_two_ticks_running_is_off_the_ground() {
         assert!(airborne_by([-0.08, -0.16]), "falling");
         assert!(airborne_by([0.42, 0.33]), "jumping");
         assert!(!airborne_by([0.0, 0.0]), "standing");
         assert!(!airborne_by([0.5, 0.0]), "a step up");
         assert!(!airborne_by([0.0, -0.08]), "only just off an edge");
-    }
-
-    #[test]
-    fn a_glide_without_flight_drifts_down_the_way_the_keys_point() {
-        let v = from_move([0.0, -0.5, 0.0]);
-        let p = glide(v, 0.0, 1, 0);
-        assert!((((v[1] + p[1]) - 0.08) * 0.98 - SLOW_FALL).abs() < 1.0e-4);
-        assert!(((v[2] + p[2]) * 0.91 - HOVER).abs() < 1.0e-4, "W, facing south: +z");
-        let p = glide([0.0, 0.2, 0.0], 0.0, 0, 1);
-        assert_eq!(p[1], 0.0, "rising: left alone");
     }
 
     #[test]

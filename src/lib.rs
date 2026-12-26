@@ -581,9 +581,6 @@ struct Client {
     charge: u8,
     holding: bool,
     leap: Option<f32>,
-    /// W, A, S or D held while falling with no flight: the yaw and the keys, for this tick's glide.
-    glide: Option<(f32, i8, i8)>,
-    last_at: Option<[f64; 3]>,
 }
 
 static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
@@ -607,23 +604,6 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
         } else if !grounded {
             c.holding = false;
             c.charge = 0;
-        }
-    }
-    let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
-    let (forward_key, left_key) = (way(e.forward_key, e.backward_key), way(e.left_key, e.right_key));
-    c.glide = None;
-    if c.state.max > 0.0 && !c.state.on && (forward_key != 0 || left_key != 0)
-        && let Some(me) = host.local_player()
-    {
-        let m = me.entity();
-        let free = !boost::grounded(host)
-            && !me.abilities(host).is_some_and(|a| a.flying)
-            && !mod_api::LivingRef::new(m).is_gliding(host).unwrap_or(false)
-            && !m.is_in_water(host).unwrap_or(false)
-            && !m.is_passenger(host).unwrap_or(false);
-        if free {
-            let yaw = m.rotation(host).map_or(0.0, |r| r[0]);
-            c.glide = Some((yaw, forward_key, left_key));
         }
     }
     let caps = host.is_key_down(boost::CAPS_LOCK);
@@ -674,14 +654,6 @@ fn client_tick(host: &mut dyn ClientHost) {
     if let Some(v) = leap {
         let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
         host.push_player([0.0, v / 0.98 - vy, 0.0]);
-    }
-    let glided = {
-        let Ok(mut c) = CLIENT.lock() else { return };
-        let v = boost::local_velocity(host, &mut c.last_at);
-        c.glide.take().map(|(yaw, f, l)| boost::glide(v, yaw, f, l))
-    };
-    if let Some(p) = glided {
-        host.push_player(p.map(|x| x.clamp(-3.9, 3.9)));
     }
     let (toggle, changed, focus, climb, on) = {
         let Ok(mut c) = CLIENT.lock() else { return };
