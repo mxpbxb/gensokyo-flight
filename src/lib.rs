@@ -126,23 +126,10 @@ fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
             .is_some_and(|s| PE_ITEMS.contains(&s.item().id(host).as_str()))
     })
 }
-/// A rabbit's charged leap: jump taps are plain jumps, at once. Held on the ground half a second
-/// (10 ticks) it is a leap, growing for a second more.
-const LEAP_MIN: u8 = 10;
-const LEAP_MAX: u8 = 30;
-const LEAP_BASE: f32 = 0.6;
-const LEAP_PER: f32 = 0.02;
-/// Tewi leaps a little higher than Reisen.
-const TEWI_LEAP: f32 = 1.1;
-/// Ticks after the press the plain jump takes to leave the ground.
-const LEAP_LIFT_TICKS: u8 = 3;
-
-fn leap_speed(charge: u8, tewi: bool) -> Option<f32> {
-    (charge >= LEAP_MIN).then(|| {
-        let v = LEAP_BASE + LEAP_PER * f32::from(charge.min(LEAP_MAX) - LEAP_MIN);
-        if tewi { v * TEWI_LEAP } else { v }
-    })
-}
+const LEAP_MIN: u8 = 4;
+const LEAP_MAX: u8 = 20;
+const LEAP_BASE: f32 = 0.45;
+const LEAP_PER: f32 = 0.0175;
 
 /// Each player's heart, kept with them: its PE (below 0 in debt) and whether it has woken.
 static KEPT: AttachmentType<(f32, bool)> = AttachmentType {
@@ -740,7 +727,6 @@ struct Client {
     /// A rabbit holding jump on the ground: ticks held, and the leap to make on letting go.
     charge: u8,
     holding: bool,
-    since: u8,
     leap: Option<f32>,
 }
 
@@ -750,28 +736,21 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let Ok(mut c) = CLIENT.lock() else { return };
     if c.state.perk.rabbit() && !c.state.on && !c.state.leap_off {
         let grounded = boost::grounded(host);
-        let tewi = c.state.perk == Perk::Tewi;
-        if e.jump {
-            if !c.holding {
-                c.holding = true;
-                c.since = 0;
-                c.charge = 0;
+        if e.jump && grounded {
+            c.charge = (c.charge + 1).min(LEAP_MAX);
+            c.holding = true;
+            e.jump = false;
+        } else if !e.jump && c.holding {
+            if c.charge >= LEAP_MIN {
+                c.leap = Some(LEAP_BASE + LEAP_PER * f32::from(c.charge));
             } else {
-                c.since = c.since.saturating_add(1);
-                if grounded && c.since > LEAP_LIFT_TICKS {
-                    c.charge = (c.charge + 1).min(LEAP_MAX);
-                    e.jump = false;
-                }
-            }
-        } else if c.holding {
-            if grounded && let Some(v) = leap_speed(c.charge, tewi) {
-                c.leap = Some(v);
-            } else if grounded && c.charge > 0 {
                 e.jump = true;
             }
             c.holding = false;
             c.charge = 0;
-            c.since = 0;
+        } else if !grounded {
+            c.holding = false;
+            c.charge = 0;
         }
     }
     let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
@@ -1228,15 +1207,6 @@ mod tests {
         };
         assert_eq!(decode(&encode(&s)), Some(s));
         assert_eq!(decode(&[1, 2]), None);
-    }
-
-    #[test]
-    fn taps_jump_and_a_half_second_hold_leaps() {
-        assert_eq!(leap_speed(9, false), None);
-        assert!((leap_speed(10, false).unwrap() - 0.6).abs() < 1e-6);
-        assert!((leap_speed(30, false).unwrap() - 1.0).abs() < 1e-6);
-        assert!((leap_speed(30, true).unwrap() - 1.1).abs() < 1e-6);
-        assert!(leap_speed(30, true) > leap_speed(30, false));
     }
 
     #[test]
