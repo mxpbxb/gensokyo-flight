@@ -46,6 +46,17 @@ pub const RANGE_TAG: &str = "gensokyo_flight.special.range";
 /// On each player whose heart is awake (it has been full once and fills by itself): Lunatic
 /// strengthens their character's perks and abilities.
 pub const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
+/// On each player flying under their heart now: Kappa Tech and Alice Dolls make the FE and
+/// Puppeteer specials half again as strong.
+pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
+
+impl Special {
+    /// Whether the special works with the heart off too: Nitori's FE and Alice's Puppeteer. The
+    /// rest work only in heart flight.
+    pub(crate) fn always(self) -> bool {
+        matches!(self, Special::Fe | Special::Puppeteer)
+    }
+}
 
 const STATE: &str = "gensokyo_flight_native:state";
 const KEYS: &str = "gensokyo_flight_native:keys";
@@ -373,9 +384,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             let _ = SHOWN.set(host, Holder::Player(uuid), (f.heart.shown().floor() as i32, stats.max.round() as i32));
             let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
             spare::second(host, uuid, full, stats.rate());
-            spare::broom(host, p, stats.special == Special::Vexp);
+            spare::broom(host, p, f.on && stats.special == Special::Vexp);
         }
-        heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max));
         if f.on && form == Form::Giant {
             f.on = false;
             f.focus = false;
@@ -430,10 +440,22 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         if f.on && f.focus {
             focused.insert(id);
         }
-        specials.insert(id, stats.special);
+        let working = if f.on || stats.special.always() { stats.special } else { Special::None };
+        specials.insert(id, working);
+        if f.on {
+            heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max));
+        }
         let perk = Perk::of(characters::of(uuid).as_deref());
+        if tick % 5 == 0 {
+            tag_special(host, entity, working);
+            let on_tagged = entity.tags(host).unwrap_or_default().iter().any(|t| t == HEART_ON_TAG);
+            if f.on && !on_tagged {
+                let _ = entity.add_tag(host, HEART_ON_TAG);
+            } else if !f.on && on_tagged {
+                let _ = entity.remove_tag(host, HEART_ON_TAG);
+            }
+        }
         if tick % 20 == 0 {
-            tag_special(host, entity, stats.special);
             let tagged = entity.tags(host).unwrap_or_default().iter().any(|t| t == AWAKE_TAG);
             if f.heart.awake && !tagged {
                 let _ = entity.add_tag(host, AWAKE_TAG);
