@@ -1,6 +1,6 @@
 //! Boost flight, for a player another mod grants it to (an attachment, `gensokyo_flight:boost`,
 //! holding the PE they can spend): Shift dashes, Caps Lock toggles the assault boost, A or D in it
-//! dodges, jump climbs, and W, A, S or D in the air drifts down slowly. What it costs goes back
+//! strafes and dodges, jump climbs, and W, A, S or D in the air drifts down slowly. What it costs goes back
 //! to the granting mod (`gensokyo_flight:boost_spent`), and it says when an assault boost ends in
 //! a kick (the player tag `gensokyo_flight.kicked`); while one goes on, the player wears the tag
 //! `gensokyo_flight.assault`.
@@ -23,6 +23,8 @@ pub(crate) const SLOW_FALL: f32 = -0.1;
 pub(crate) const QUICK_BOOST: f32 = 3.2;
 pub(crate) const ASSAULT: f32 = 1.1;
 pub(crate) const SIDE_DODGE: f32 = 3.0;
+/// How fast A or D, held, carries an assault boost sideways, on top of its flight forward.
+pub(crate) const ASSAULT_STRAFE: f32 = 0.9;
 const QUICK_WAIT: u8 = 10;
 const SIDE_WAIT: u8 = 15;
 const ALOFT: u8 = 20;
@@ -181,8 +183,12 @@ impl Flight {
         let up = |t: f32, v: f32| t / 0.98 + 0.08 - v;
         let mut p = [0.0f32; 3];
         if self.assault {
+            // Forward along the look, A or D held carrying it sideways, and a dodge's kick on top.
             let l = look(a.yaw, a.pitch);
-            p = [across(l[0] * ASSAULT, v[0]), up(l[1] * ASSAULT, v[1]), across(l[2] * ASSAULT, v[2])];
+            let s = flat(a.yaw, 0.0, f32::from(a.left));
+            let k = boost.unwrap_or([0.0; 3]);
+            let t = [0, 1, 2].map(|i| l[i] * ASSAULT + s[i] * ASSAULT_STRAFE + k[i]);
+            p = [across(t[0], v[0]), up(t[1], v[1]), across(t[2], v[2])];
         } else {
             if a.grounded && boost.is_none() && !a.climb {
                 return None;
