@@ -338,6 +338,34 @@ struct Client {
     on: bool,
     pe: f32,
     flight: Flight,
+    /// Where the player stood at the end of the last tick, for their speed.
+    last_at: Option<[f64; 3]>,
+}
+
+/// The local player's velocity now, after this tick's drag and gravity: the game's own if it gives
+/// one, else worked out from how far they moved this tick (a single player's game reports none for
+/// its own player).
+fn local_velocity(host: &dyn ClientHost, last_at: &mut Option<[f64; 3]>) -> [f32; 3] {
+    let me = host.local_player().map(|p| p.entity());
+    let reported = me.and_then(|m| m.velocity(host)).unwrap_or_default();
+    let at = me.and_then(|m| m.position(host));
+    let was = std::mem::replace(last_at, at);
+    if reported.iter().any(|c| *c != 0.0) {
+        return reported.map(|c| c as f32);
+    }
+    let (Some(at), Some(was)) = (at, was) else { return [0.0; 3] };
+    let moved = [0, 1, 2].map(|i| at[i] - was[i]);
+    // A jump of more than a few blocks is a teleport, not a move.
+    if moved.iter().any(|c| c.abs() > 8.0) {
+        return [0.0; 3];
+    }
+    from_move(moved.map(|c| c as f32))
+}
+
+/// The velocity left after a tick in the air that moved the player `m`: drag across, gravity and
+/// drag down.
+fn from_move(m: [f32; 3]) -> [f32; 3] {
+    [m[0] * 0.91, (m[1] - 0.08) * 0.98, m[2] * 0.91]
 }
 
 static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
@@ -393,8 +421,8 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             return;
         }
         let pe = c.pe;
-        let v = host.local_player().and_then(|p| p.entity().velocity(host)).unwrap_or_default();
-        (c.flight.push(v.map(|x| x as f32), pe), c.flight.take_spent())
+        let v = local_velocity(host, &mut c.last_at);
+        (c.flight.push(v, pe), c.flight.take_spent())
     };
     if let Some(p) = push {
         host.push_player(p);
@@ -410,6 +438,15 @@ mod tests {
 
     fn ask(forward: i8, left: i8, climb: bool) -> Ask {
         Ask { forward, left, climb, grounded: false, yaw: 0.0, pitch: 0.0 }
+    }
+
+    #[test]
+    fn a_fall_worked_out_from_the_move_reads_as_falling() {
+        let v = from_move([0.0, -0.3, 0.0]);
+        assert!(v[1] < SLOW_FALL, "falling: {}", v[1]);
+        let mut f = Flight::default();
+        f.keys(ask(1, 0, false), false, false, 0.0);
+        assert!(f.push(v, 0.0).is_some_and(|p| p[1] > 0.0), "WASD in the air slows the fall, even with no PE");
     }
 
     #[test]
