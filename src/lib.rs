@@ -836,6 +836,13 @@ impl mod_api::Hooks for Mod {
         }
     }
 
+    fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut mod_api::MouseButtonPreEvent) -> mod_api::Flow {
+        if boost::alt_click(host, event.button, event.pressed, event.modifiers) {
+            return mod_api::Flow::Cancel;
+        }
+        mod_api::Flow::Continue
+    }
+
     fn movement_input(&self, host: &dyn ClientHost, event: &mut mod_api::MovementInputEvent) {
         if boost::active() {
             boost::movement_input(host, event);

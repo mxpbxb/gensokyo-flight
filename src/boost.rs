@@ -22,9 +22,11 @@ pub(crate) const CLIMB: f32 = 0.42;
 pub(crate) const SLOW_FALL: f32 = -0.1;
 pub(crate) const QUICK_BOOST: f32 = 3.2;
 pub(crate) const ASSAULT: f32 = 1.1;
-/// An A or D kick in an assault boost: half a boost's reach sideways, and a little forward.
-pub(crate) const SIDE_DODGE: f32 = QUICK_BOOST * 0.5;
-pub(crate) const SIDE_FORWARD: f32 = 0.6;
+/// An A or D kick in an assault boost: a sideways speed that fades over a few ticks, about six
+/// blocks in all (SIDE_DODGE / (1 - SIDE_FADE)), and a little forward.
+pub(crate) const SIDE_DODGE: f32 = 1.5;
+pub(crate) const SIDE_FORWARD: f32 = 0.3;
+pub(crate) const SIDE_FADE: f32 = 0.75;
 const QUICK_WAIT: u8 = 10;
 /// A tenth of a second between A or D kicks, either side.
 const SIDE_WAIT: u8 = 2;
@@ -87,6 +89,12 @@ impl Spent {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Flight {
     pub assault: bool,
+    /// Ticks since this assault boost began; touching the ground after the first few ends it.
+    assault_age: u16,
+    /// What is left of an A or D kick's speed in an assault boost.
+    side_carry: [f32; 3],
+    /// Ticks since the client last told the server its state.
+    unsent: u8,
     /// Creative: no boost waits.
     pub creative: bool,
     shift_was: bool,
@@ -158,13 +166,17 @@ impl Flight {
         if toggle {
             if self.assault {
                 self.assault = false;
-                self.spent.kick = 1;
-                self.aloft = ALOFT;
+                self.side_carry = [0.0; 3];
             } else if afford(ASSAULT_START) {
                 self.assault = true;
             }
         } else if jumped && self.assault {
             self.assault = false;
+        }
+        self.assault_age = if self.assault { self.assault_age.saturating_add(1) } else { 0 };
+        if self.assault && ask.grounded && self.assault_age > 10 {
+            self.assault = false;
+            self.side_carry = [0.0; 3];
         }
         if dash && !self.assault {
             let (forward, left) = if ask.forward == 0 && ask.left == 0 { (1, 0) } else { (ask.forward, ask.left) };
@@ -189,7 +201,7 @@ impl Flight {
                     self.side_wait = SIDE_WAIT;
                     let d = flat(ask.yaw, 0.0, f32::from(ask.left));
                     let f = flat(ask.yaw, 1.0, 0.0);
-                    self.boost = Some([0, 1, 2].map(|i| d[i] * SIDE_DODGE + f[i] * SIDE_FORWARD));
+                    self.side_carry = [0, 1, 2].map(|i| d[i] * SIDE_DODGE + f[i] * SIDE_FORWARD);
                     self.spent.side += 1;
                 }
             }
@@ -209,10 +221,12 @@ impl Flight {
         let up = |t: f32, v: f32| t / 0.98 + 0.08 - v;
         let mut p = [0.0f32; 3];
         if self.assault {
-            // Forward along the look only; A or D is a kick, never a held drift.
+            // Forward along the look only; A or D is a kick that fades, never a held drift.
             let l = look(a.yaw, a.pitch);
             let k = boost.unwrap_or([0.0; 3]);
-            let t = [0, 1, 2].map(|i| l[i] * ASSAULT + k[i]);
+            let c = self.side_carry;
+            self.side_carry = c.map(|x| if x.abs() < 0.02 { 0.0 } else { x * SIDE_FADE });
+            let t = [0, 1, 2].map(|i| l[i] * ASSAULT + k[i] + c[i]);
             p = [across(t[0], v[0]), up(t[1], v[1]), across(t[2], v[2])];
             return Some(p.map(|c| c.clamp(-3.9, 3.9)));
         } else {
@@ -245,13 +259,30 @@ impl Flight {
     pub(crate) fn take_spent(&mut self) -> Option<Spent> {
         let mut s = std::mem::take(&mut self.spent);
         s.in_assault = self.assault;
-        let send = s.any() || s.in_assault != self.assault_sent;
+        self.unsent = self.unsent.saturating_add(1);
+        let send = s.any() || s.in_assault != self.assault_sent || self.unsent >= 20;
         self.assault_sent = s.in_assault;
+        if send {
+            self.unsent = 0;
+        }
         send.then_some(s)
     }
 
     pub(crate) fn end_assault(&mut self) {
         self.assault = false;
+    }
+
+    /// Alt and a left click in an assault boost: the lance thrust plays at once and the boost ends,
+    /// carrying its speed a little way.
+    pub(crate) fn kick(&mut self) -> bool {
+        if !self.assault {
+            return false;
+        }
+        self.assault = false;
+        self.side_carry = [0.0; 3];
+        self.spent.kick = 1;
+        self.aloft = ALOFT;
+        true
     }
 }
 
@@ -445,6 +476,15 @@ pub fn receive(bytes: &[u8]) {
     c.flight.creative = creative;
 }
 
+/// From the mouse: Alt and a left click kicks an assault boost.
+pub fn alt_click(host: &dyn ClientHost, button: i32, pressed: bool, modifiers: u32) -> bool {
+    const ALT: u32 = 0x4;
+    if button != 0 || !pressed || modifiers & ALT == 0 || host.observed_screen_id().is_some() {
+        return false;
+    }
+    CLIENT.lock().is_ok_and(|mut c| c.on && c.flight.kick())
+}
+
 /// Whether the boost is this client's flight now (and Gensokyo's own Caps Lock flight stands aside).
 pub fn active() -> bool {
     CLIENT.lock().is_ok_and(|c| c.on)
@@ -504,20 +544,29 @@ mod tests {
     }
 
     #[test]
-    fn an_assault_side_kick_is_half_a_boost_with_a_little_forward() {
+    fn landing_ends_an_assault_boost() {
+        let mut f = Flight::default();
+        f.keys(ask(0, 0, false), false, true, 400.0);
+        for _ in 0..12 {
+            f.keys(ask(0, 0, false), false, true, 400.0);
+        }
+        assert!(f.assault);
+        f.keys(Ask { grounded: true, ..ask(0, 0, false) }, false, true, 400.0);
+        assert!(!f.assault, "on the ground the boost and its pose end");
+    }
+
+    #[test]
+    fn an_assault_side_kick_moves_about_six_blocks() {
         let mut f = Flight::default();
         f.keys(ask(0, 0, false), false, true, 400.0);
         assert!(f.assault);
         let _ = f.push([0.0; 3], 400.0);
-        f.keys(ask(0, -1, false), false, false, 400.0);
-        let kicked = f.push([0.0; 3], 400.0).unwrap();
-        f.keys(ask(0, -1, false), false, false, 400.0);
-        let held = f.push([0.0; 3], 400.0).unwrap();
-        // Facing south (+z): D goes -x, forward +z.
-        let side = (held[0] - kicked[0]) * 0.91;
-        let ahead = (kicked[2] - held[2]) * 0.91;
-        assert!((side - QUICK_BOOST * 0.5).abs() < 1.0e-3, "half a boost sideways: {side}");
-        assert!((ahead - SIDE_FORWARD).abs() < 1.0e-3, "a little forward: {ahead}");
+        let mut side = 0.0;
+        for t in 0..30 {
+            f.keys(ask(0, if t == 0 { -1 } else { 0 }, false), false, true, 400.0);
+            side -= f.push([0.0; 3], 400.0).map_or(0.0, |v| v[0]);
+        }
+        assert!((5.0..7.5).contains(&side), "about six blocks sideways: {side}");
     }
 
     #[test]
@@ -597,10 +646,12 @@ mod tests {
         f.take_spent();
         f.keys(ask(1, 1, false), false, false, 400.0);
         assert_eq!(f.take_spent().map(|s| s.side), Some(1), "A kicks");
-        f.push([0.0; 3], 400.0);
-        let held = f.push([0.0; 3], 400.0).unwrap();
+        let mut held = [0.0; 3];
+        for _ in 0..30 {
+            held = f.push([0.0; 3], 400.0).unwrap();
+        }
         let straight = { let mut g = Flight::default(); g.keys(ask(1, 0, false), false, true, 400.0); g.push([0.0; 3], 400.0).unwrap() };
-        assert!((held[0] - straight[0]).abs() < 1.0e-5, "held A adds nothing after the kick");
+        assert!((held[0] - straight[0]).abs() < 1.0e-3, "held A adds nothing once the side boost has faded");
         f.keys(ask(1, -1, false), false, false, 400.0);
         assert_eq!(f.take_spent().map(|s| s.side), Some(0), "D a tick later waits");
         f.keys(ask(1, 1, false), false, false, 400.0);
@@ -610,14 +661,21 @@ mod tests {
     }
 
     #[test]
-    fn caps_lock_kicks_and_space_only_cancels() {
+    fn alt_click_kicks_and_caps_or_space_only_end() {
+        let mut c = Flight::default();
+        c.keys(ask(1, 0, false), false, true, 400.0);
+        c.keys(ask(1, 0, false), false, false, 400.0);
+        c.keys(ask(1, 0, false), false, true, 400.0);
+        assert!(!c.assault, "Caps Lock again ends it");
+        assert_eq!(c.take_spent().map(|s| s.kick), Some(0), "with no kick");
+        assert!(!c.kick(), "no kick outside a boost");
         let mut f = Flight::default();
         f.keys(ask(1, 0, false), false, true, 400.0);
         f.keys(ask(1, 0, false), false, false, 400.0);
-        f.keys(ask(1, 0, false), false, true, 400.0);
+        assert!(f.kick());
         assert!(!f.assault);
         let s = f.take_spent().unwrap();
-        assert_eq!(s.kick, 1, "Caps Lock again is the kick");
+        assert_eq!(s.kick, 1, "Alt and a click is the kick");
         assert_eq!(Spent::decode(&s.encode()).map(|d| d.kick), Some(1));
         let carried = f.push([1.0, 0.0, 0.0], 400.0).unwrap();
         assert!(carried[0].abs() < 1.0e-5, "the kick keeps its speed for a while");
