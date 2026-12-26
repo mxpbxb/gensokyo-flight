@@ -25,10 +25,9 @@ pub(crate) const ASSAULT: f32 = 1.1;
 /// An A or D kick in an assault boost: half a boost's reach sideways, and a little forward.
 pub(crate) const SIDE_DODGE: f32 = QUICK_BOOST * 0.5;
 pub(crate) const SIDE_FORWARD: f32 = 0.6;
-/// How fast A or D, held, carries an assault boost sideways, on top of its flight forward.
-pub(crate) const ASSAULT_STRAFE: f32 = 0.9;
 const QUICK_WAIT: u8 = 10;
-const SIDE_WAIT: u8 = 15;
+/// A tenth of a second between A or D kicks, either side.
+const SIDE_WAIT: u8 = 2;
 const ALOFT: u8 = 20;
 const CARRY: u8 = 12;
 pub(crate) const AIR_PE: f32 = 0.5;
@@ -36,7 +35,7 @@ pub(crate) const CLIMB_PE: f32 = 2.0;
 pub(crate) const QUICK_PE: f32 = HEART / 6.0;
 pub(crate) const ASSAULT_PE: f32 = HEART / 7.0;
 pub(crate) const ASSAULT_START: f32 = 4.0;
-pub(crate) const SIDE_PE: f32 = HEART / 6.0;
+pub(crate) const SIDE_PE: f32 = QUICK_PE / 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Ask {
@@ -85,6 +84,8 @@ impl Spent {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Flight {
     pub assault: bool,
+    /// Creative: no boost waits.
+    pub creative: bool,
     shift_was: bool,
     caps_was: bool,
     tap: u8,
@@ -137,6 +138,10 @@ impl Flight {
         self.tap = self.tap.saturating_sub(1);
         for w in self.quick_wait.iter_mut().chain([&mut self.side_wait]) {
             *w = w.saturating_sub(1);
+        }
+        if self.creative {
+            self.quick_wait = [0; 4];
+            self.side_wait = 0;
         }
         self.aloft = self.aloft.saturating_sub(1);
         let dash = shift && !self.shift_was;
@@ -194,11 +199,10 @@ impl Flight {
         let up = |t: f32, v: f32| t / 0.98 + 0.08 - v;
         let mut p = [0.0f32; 3];
         if self.assault {
-            // Forward along the look, A or D held carrying it sideways, and a dodge's kick on top.
+            // Forward along the look only; A or D is a kick, never a held drift.
             let l = look(a.yaw, a.pitch);
-            let s = flat(a.yaw, 0.0, f32::from(a.left));
             let k = boost.unwrap_or([0.0; 3]);
-            let t = [0, 1, 2].map(|i| l[i] * ASSAULT + s[i] * ASSAULT_STRAFE + k[i]);
+            let t = [0, 1, 2].map(|i| l[i] * ASSAULT + k[i]);
             p = [across(t[0], v[0]), up(t[1], v[1]), across(t[2], v[2])];
             return Some(p.map(|c| c.clamp(-3.9, 3.9)));
         } else {
@@ -290,7 +294,7 @@ fn decode_owed(data: &Compound) -> Result<f32, AttachmentError> {
     }
 }
 
-static SENT: LazyLock<Mutex<HashMap<u128, (i32, bool)>>> = LazyLock::new(Default::default);
+static SENT: LazyLock<Mutex<HashMap<u128, ((i32, bool), bool)>>> = LazyLock::new(Default::default);
 
 /// Each tick: each player's grant, told to their client when it changes or a kick ended their boost.
 pub fn server_tick(host: &mut dyn ServerHost) {
@@ -310,12 +314,13 @@ pub fn server_tick(host: &mut dyn ServerHost) {
         if !grant.1 && tags.iter().any(|t| t == ASSAULT_TAG) {
             let _ = entity.remove_tag(host, ASSAULT_TAG);
         }
+        let creative = matches!(p.game_mode(host), Some(mod_api::GameMode::Creative));
         let was = SENT.lock().ok().and_then(|s| s.get(&uuid).copied());
-        if was != Some(grant) || kicked {
+        if was != Some((grant, creative)) || kicked {
             let pe = u16::try_from(grant.0.max(0)).unwrap_or(u16::MAX).to_le_bytes();
-            let bytes = vec![u8::from(grant.1), pe[0], pe[1], u8::from(kicked)];
+            let bytes = vec![u8::from(grant.1), pe[0], pe[1], u8::from(kicked), u8::from(creative)];
             let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(bytes));
-            SENT.lock().ok().map(|mut s| s.insert(uuid, grant));
+            SENT.lock().ok().map(|mut s| s.insert(uuid, (grant, creative)));
         }
     }
 }
@@ -415,11 +420,14 @@ pub fn receive(bytes: &[u8]) {
     let Ok(mut c) = CLIENT.lock() else { return };
     c.on = *on != 0;
     c.pe = f32::from(u16::from_le_bytes([*a, *b]));
+    let creative = bytes.get(4).is_some_and(|b| *b != 0);
     if !c.on {
         c.flight = Flight::default();
+        c.flight.creative = creative;
     } else if *kicked != 0 {
         c.flight.end_assault();
     }
+    c.flight.creative = creative;
 }
 
 /// Whether the boost is this client's flight now (and Gensokyo's own Caps Lock flight stands aside).
@@ -565,6 +573,35 @@ mod tests {
         f.keys(ask(0, -1, false), false, false, 400.0);
         f.keys(ask(0, -1, false), true, false, 400.0);
         assert_eq!(f.take_spent().map(|s| s.quick), Some(1), "D is its own");
+    }
+
+    #[test]
+    fn assault_side_kicks_wait_a_tenth_and_never_drift() {
+        let mut f = Flight::default();
+        f.keys(ask(1, 0, false), false, true, 400.0);
+        f.take_spent();
+        f.keys(ask(1, 1, false), false, false, 400.0);
+        assert_eq!(f.take_spent().map(|s| s.side), Some(1), "A kicks");
+        f.push([0.0; 3], 400.0);
+        let held = f.push([0.0; 3], 400.0).unwrap();
+        let straight = { let mut g = Flight::default(); g.keys(ask(1, 0, false), false, true, 400.0); g.push([0.0; 3], 400.0).unwrap() };
+        assert!((held[0] - straight[0]).abs() < 1.0e-5, "held A adds nothing after the kick");
+        f.keys(ask(1, -1, false), false, false, 400.0);
+        assert_eq!(f.take_spent().map(|s| s.side), Some(0), "D a tick later waits");
+        f.keys(ask(1, 1, false), false, false, 400.0);
+        f.keys(ask(1, -1, false), false, false, 400.0);
+        assert_eq!(f.take_spent().map(|s| s.side), Some(1), "after a tenth, D kicks");
+        assert!((SIDE_PE - QUICK_PE / 2.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn creative_boosts_never_wait() {
+        let mut f = Flight { creative: true, ..Flight::default() };
+        for _ in 0..3 {
+            f.keys(ask(0, 1, false), true, false, 400.0);
+            f.keys(ask(0, 1, false), false, false, 400.0);
+        }
+        assert_eq!(f.take_spent().map(|s| s.quick), Some(3));
     }
 
     #[test]
