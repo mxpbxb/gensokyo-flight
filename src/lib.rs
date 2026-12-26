@@ -383,7 +383,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
             let _ = SHOWN.set(host, Holder::Player(uuid), (f.heart.shown().floor() as i32, stats.max.round() as i32));
             let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
-            spare::second(host, uuid, full, stats.rate());
+            spare::second(host, uuid, full, stats.rate(), f.on && stats.special == Special::Vexp);
             spare::broom(host, p, f.on && stats.special == Special::Vexp);
         }
         if f.on && form == Form::Giant {
@@ -443,7 +443,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let working = if f.on || stats.special.always() { stats.special } else { Special::None };
         specials.insert(id, working);
         if f.on {
-            heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max));
+            heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max, stats.special == Special::Danmaku));
         }
         let perk = Perk::of(characters::of(uuid).as_deref());
         if tick % 5 == 0 {
@@ -1132,8 +1132,8 @@ mod tests {
     #[test]
     fn an_apple_fills_a_quarter_of_any_heart() {
         let small = roster::stats(Some("lunatic:cirno"));
-        assert_eq!(small.max, 12.0);
-        assert_eq!(apple_pe(&small), 3.0);
+        assert_eq!(small.max, 13.0);
+        assert_eq!(apple_pe(&small), 3.25);
         let big = roster::stats(Some("lunatic:patchouli_knowledge"));
         assert_eq!(apple_pe(&big), 15.0);
     }

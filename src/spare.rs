@@ -16,6 +16,10 @@ pub const FE_PER_PE: f32 = 400.0;
 pub const VEXP_PER_PE: f32 = 1.0;
 /// Danmaku and spell cards strike up to this much harder, with a full heart.
 pub const DANMAKU_FULL: f32 = 0.2;
+/// A Danmaku heart's charge: up to this much harder, full.
+pub const DANMAKU_HEART_FULL: f32 = 0.5;
+/// A VEXP heart in heart flight makes this much more VEXP from spare PE.
+pub const VEXP_FLYING: f32 = 1.5;
 /// A VEXP heart's broom, faster by this share.
 pub const BROOM: f64 = 0.1;
 const BROOM_ID: &str = "gensokyo_flight_native:vexp_broom";
@@ -48,22 +52,24 @@ pub fn vexp(host: &mut dyn ServerHost, player: u128) -> i32 {
     VEXP.get_existing(host, Holder::Player(player)).ok().flatten().unwrap_or(0)
 }
 
-/// The share danmaku strikes harder for a heart this full.
-pub fn danmaku_share(pe: f32, max: f32) -> f32 {
-    if max <= 0.0 { 0.0 } else { DANMAKU_FULL * (pe / max).clamp(0.0, 1.0) }
+/// The share danmaku strikes harder for a heart this full: far more for a Danmaku heart.
+pub fn danmaku_share(pe: f32, max: f32, danmaku_heart: bool) -> f32 {
+    let full = if danmaku_heart { DANMAKU_HEART_FULL } else { DANMAKU_FULL };
+    if max <= 0.0 { 0.0 } else { full * (pe / max).clamp(0.0, 1.0) }
 }
 
 /// Where `spare` PE goes: FE first, as much as `room` FE takes, then whole PE to VEXP.
 /// (PE to FE, tenths of VEXP, PE kept.)
-pub fn split(spare: f32, room: f32) -> (f32, i32, f32) {
+pub fn split(spare: f32, room: f32, vexp_flying: bool) -> (f32, i32, f32) {
     let to_fe = (room / FE_PER_PE).min(spare).max(0.0);
     let left = spare - to_fe;
-    let whole = left.floor();
-    (to_fe, (whole * VEXP_PER_PE) as i32, left - whole)
+    let per = if vexp_flying { VEXP_PER_PE * VEXP_FLYING } else { VEXP_PER_PE };
+    let tenths = (left * per + 1.0e-4).floor();
+    (to_fe, tenths as i32, (left - tenths / per).max(0.0))
 }
 
 /// One second of a heart: `full`, filling at `rate` PE a second.
-pub fn second(host: &mut dyn ServerHost, player: u128, full: bool, rate: f32) {
+pub fn second(host: &mut dyn ServerHost, player: u128, full: bool, rate: f32, vexp_flying: bool) {
     let Ok(mut s) = SPARE.lock() else { return };
     if !full {
         s.remove(&player);
@@ -73,7 +79,7 @@ pub fn second(host: &mut dyn ServerHost, player: u128, full: bool, rate: f32) {
     drop(s);
     let fe = (spare * FE_PER_PE) as u32;
     let put = charge_hands(host, player, fe) as f32;
-    let (_, tenths, kept) = split(spare, put);
+    let (_, tenths, kept) = split(spare, put, vexp_flying);
     if tenths > 0 {
         let have = vexp(host, player);
         let _ = VEXP.set(host, Holder::Player(player), have.saturating_add(tenths));
@@ -149,15 +155,19 @@ mod tests {
 
     #[test]
     fn fe_first_then_vexp() {
-        assert_eq!(split(3.0, 400.0), (1.0, 2, 0.0));
-        assert_eq!(split(2.5, 0.0), (0.0, 2, 0.5));
-        assert_eq!(split(1.0, 10_000.0), (1.0, 0, 0.0));
+        assert_eq!(split(3.0, 400.0, false), (1.0, 2, 0.0));
+        assert_eq!(split(2.5, 0.0, false), (0.0, 2, 0.5));
+        let (_, t, kept) = split(2.0, 0.0, true);
+        assert_eq!(t, 3);
+        assert!(kept.abs() < 1e-3);
+        assert_eq!(split(1.0, 10_000.0, false), (1.0, 0, 0.0));
     }
 
     #[test]
     fn a_fuller_heart_strikes_harder() {
-        assert_eq!(danmaku_share(0.0, 20.0), 0.0);
-        assert!((danmaku_share(10.0, 20.0) - 0.1).abs() < 1e-6);
-        assert!((danmaku_share(40.0, 20.0) - DANMAKU_FULL).abs() < 1e-6);
+        assert_eq!(danmaku_share(0.0, 20.0, false), 0.0);
+        assert!((danmaku_share(20.0, 20.0, true) - DANMAKU_HEART_FULL).abs() < 1e-6);
+        assert!((danmaku_share(10.0, 20.0, false) - 0.1).abs() < 1e-6);
+        assert!((danmaku_share(40.0, 20.0, false) - DANMAKU_FULL).abs() < 1e-6);
     }
 }

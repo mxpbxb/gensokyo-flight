@@ -139,7 +139,7 @@ impl Special {
     /// What the special is worth: the danmaku bonus, the FE saving, the VEXP bonus.
     pub fn share(self) -> f32 {
         match self {
-            Special::Danmaku => 0.20,
+            Special::Danmaku => 0.10,
             Special::Fe | Special::Vexp => 0.25,
             Special::Puppeteer | Special::Range => 0.5,
             _ => 0.0,
@@ -299,13 +299,17 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 47] = [
     ("lunatic:kijin_seija", 1.15, Quick, 16.0, Special::None),
 ];
 
+/// What a heart with no special holds over the roster's PE, and so fills faster by too: a little
+/// better all round than one of its kind with a special.
+pub const PLAIN_BONUS: f32 = 1.1;
+
 pub fn stats(character: Option<&str>) -> Stats {
     character
         .and_then(|c| ROSTER.iter().find(|r| r.0 == c))
         .map(|&(_, speed, kind, max, special)| Stats {
             speed,
             kind,
-            max,
+            max: if special == Special::None { (max * PLAIN_BONUS).round() } else { max },
             special,
             wait_less: if Perk::of(character) == Perk::Tewi { 1.0 } else { 0.0 },
         })
