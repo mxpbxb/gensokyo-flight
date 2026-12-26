@@ -27,6 +27,11 @@ static FLASHED: LazyLock<Mutex<HashMap<u128, Instant>>> = LazyLock::new(Default:
 static CAST_SEEN: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
 static EFFECTS_SEEN: LazyLock<Mutex<HashMap<u128, HashSet<String>>>> = LazyLock::new(Default::default);
 
+/// Whether the caster is flying now: a giant can't be made in the air.
+pub fn caster_flying() -> bool {
+    CASTER.lock().ok().and_then(|c| *c).is_some_and(crate::flying_now)
+}
+
 /// PE and saturation a spell of `points` costs an awake heart.
 pub fn price(points: i32) -> (f32, f32) {
     let p = points.max(0) as f32 * SAVING;

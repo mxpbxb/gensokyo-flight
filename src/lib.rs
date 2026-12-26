@@ -221,6 +221,46 @@ fn stats_of(player: u128) -> Stats {
     roster::stats(characters::of(player).as_deref())
 }
 
+/// A Lunatic form a player is in, as its effects show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Form {
+    #[default]
+    None,
+    Bat,
+    Tiny,
+    Giant,
+}
+
+impl Form {
+    /// Bats and small forms fly twice as fast.
+    pub(crate) fn speed(self) -> f32 {
+        if matches!(self, Form::Bat | Form::Tiny) { 2.0 } else { 1.0 }
+    }
+}
+
+const BAT_EFFECT: &str = "lunatic:bat_transformation";
+const TINY_EFFECTS: [&str; 1] = ["lunatic:tiny"];
+const GIANT_EFFECTS: [&str; 2] = ["lunatic:giant", "lunatic:growing"];
+
+fn form_of(host: &dyn ServerHost, p: PlayerRef) -> Form {
+    let Some(effects) = host.living(p.entity()).and_then(|l| l.effects(host)) else { return Form::None };
+    let ids: Vec<String> = effects.iter().map(|e| e.id.id(host)).collect();
+    if ids.iter().any(|i| GIANT_EFFECTS.contains(&i.as_str())) {
+        Form::Giant
+    } else if ids.iter().any(|i| i == BAT_EFFECT) {
+        Form::Bat
+    } else if ids.iter().any(|i| TINY_EFFECTS.contains(&i.as_str())) {
+        Form::Tiny
+    } else {
+        Form::None
+    }
+}
+
+/// Players flying under the heart's flight now, for the spells that can't be cast in the air.
+pub(crate) fn flying_now(player: u128) -> bool {
+    SERVER.lock().ok().is_some_and(|s| s.fliers.get(&player).is_some_and(|f| f.on))
+}
+
 fn is_creative(host: &dyn ServerHost, p: PlayerRef) -> bool {
     matches!(p.game_mode(host), Some(GameMode::Creative))
 }
@@ -280,7 +320,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let uuid = p.uuid();
         let entity = p.entity();
         let id = entity.id() as i32;
-        let stats = stats_of(uuid);
+        let form = form_of(host, p);
+        let mut stats = stats_of(uuid);
+        stats.speed *= form.speed();
         let creative = is_creative(host, p);
         let endless = creative || s.free.contains(&uuid);
         let wide = s.overworld.contains(&uuid);
@@ -334,6 +376,13 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             spare::broom(host, p, stats.special == Special::Vexp);
         }
         heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max));
+        if f.on && form == Form::Giant {
+            f.on = false;
+            f.focus = false;
+            set_flying(host, p, false, &stats);
+            set_armor(host, p, &mut f);
+            let _ = p.action_bar(host, Text::literal("You can't fly while giant"));
+        }
         if f.on && !here {
             f.on = false;
             f.focus = false;
@@ -360,7 +409,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             }
             if keep {
                 // Double-tapping jump drops creative flight: not this.
-                if p.abilities(host).is_some_and(|a| !a.flying || !a.may_fly) {
+                if p.abilities(host).is_some_and(|a| !a.flying || !a.may_fly || (a.fly_speed - motion::fly_speed(stats.speed)).abs() > 1.0e-4) {
                     set_flying(host, p, true, &stats);
                 }
                 if tick % 20 == 0 {
@@ -396,6 +445,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             let state = encode(&ClientState {
                 here,
                 hidden: boost::granted(host, uuid),
+                bat: form == Form::Bat,
                 flash: spells::flashing(uuid),
                 on: f.on,
                 focus: f.focus,
@@ -464,7 +514,9 @@ fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
 /// From a client: Caps Lock pressed (toggle), and whether Shift is held.
 fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
     let uuid = player.uuid();
-    let stats = stats_of(uuid);
+    let form = form_of(host, player);
+    let mut stats = stats_of(uuid);
+    stats.speed *= form.speed();
     let creative = is_creative(host, player);
     let Ok(mut s) = SERVER.lock() else { return };
     let endless = creative || s.free.contains(&uuid);
@@ -476,6 +528,8 @@ fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool)
             f.on = false;
             f.focus = false;
             set_flying(host, player, false, &stats);
+        } else if form == Form::Giant {
+            let _ = player.action_bar(host, Text::literal("You can't fly while giant"));
         } else if endless || f.heart.usable() {
             f.on = true;
             set_flying(host, player, true, &stats);
@@ -498,6 +552,8 @@ struct ClientState {
     here: bool,
     /// Their heart is not shown: they are in another mod's form, with its own.
     hidden: bool,
+    /// In Lunatic's bat form: W, A, S and D glide when not flying.
+    bat: bool,
     /// A spell just paid PE: the heart shows a moment wherever they are.
     flash: bool,
     on: bool,
@@ -531,7 +587,8 @@ fn encode(s: &ClientState) -> Vec<u8> {
         | u8::from(s.endless) << 3
         | u8::from(s.locked) << 4
         | u8::from(s.hidden) << 5
-        | u8::from(s.flash) << 6;
+        | u8::from(s.flash) << 6
+        | u8::from(s.bat) << 7;
     let mut b = vec![
         flags,
         s.kind.code(),
@@ -557,6 +614,7 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         locked: f & 16 != 0,
         hidden: f & 32 != 0,
         flash: f & 64 != 0,
+        bat: f & 128 != 0,
         kind: Kind::from_code(b[1]),
         special: Special::from_code(b[2]),
         speed: f32::from(b[3]) / 100.0,
@@ -577,6 +635,10 @@ struct Client {
     /// The vertical speed this tick's flight wants, if forward or back is held.
     climb: Option<f32>,
     own: Option<i32>,
+    /// A bat's glide this tick: look yaw and the keys held.
+    glide: Option<(f32, i8, i8)>,
+    /// Where the player stood at the end of the last tick, for their speed.
+    last_at: Option<[f64; 3]>,
     /// A rabbit holding jump on the ground: ticks held, and the leap to make on letting go.
     charge: u8,
     holding: bool,
@@ -604,6 +666,22 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
         } else if !grounded {
             c.holding = false;
             c.charge = 0;
+        }
+    }
+    let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
+    let (forward_key, left_key) = (way(e.forward_key, e.backward_key), way(e.left_key, e.right_key));
+    c.glide = None;
+    if c.state.bat && !c.state.on && (forward_key != 0 || left_key != 0)
+        && let Some(me) = host.local_player()
+    {
+        let m = me.entity();
+        let free = !boost::grounded(host)
+            && !me.abilities(host).is_some_and(|a| a.flying)
+            && !m.is_in_water(host).unwrap_or(false)
+            && !m.is_passenger(host).unwrap_or(false);
+        if free {
+            let yaw = m.rotation(host).map_or(0.0, |r| r[0]);
+            c.glide = Some((yaw, forward_key, left_key));
         }
     }
     let caps = host.is_key_down(boost::CAPS_LOCK);
@@ -654,6 +732,14 @@ fn client_tick(host: &mut dyn ClientHost) {
     if let Some(v) = leap {
         let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
         host.push_player([0.0, v / 0.98 - vy, 0.0]);
+    }
+    let glided = {
+        let Ok(mut c) = CLIENT.lock() else { return };
+        let v = boost::local_velocity(host, &mut c.last_at);
+        c.glide.take().map(|(yaw, f, l)| boost::glide(v, yaw, f, l))
+    };
+    if let Some(p) = glided {
+        host.push_player(p.map(|x| x.clamp(-3.9, 3.9)));
     }
     let (toggle, changed, focus, climb, on) = {
         let Ok(mut c) = CLIENT.lock() else { return };
@@ -1004,6 +1090,7 @@ mod tests {
         let s = ClientState {
             here: true,
             hidden: false,
+            bat: true,
             flash: true,
             on: true,
             focus: false,

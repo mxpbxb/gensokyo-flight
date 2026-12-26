@@ -111,6 +111,14 @@ pub(crate) struct Flight {
     assault_sent: bool,
 }
 
+/// The push for a tick of falling with W, A, S or D held and no flight: down no faster than a slow
+/// drift, carried the way the keys point.
+pub(crate) fn glide(v: [f32; 3], yaw: f32, forward: i8, left: i8) -> [f32; 3] {
+    let d = flat(yaw, f32::from(forward), f32::from(left));
+    let fall = if v[1] < SLOW_FALL { SLOW_FALL / 0.98 + 0.08 - v[1] } else { 0.0 };
+    [d[0] * HOVER / 0.91 - v[0], fall, d[2] * HOVER / 0.91 - v[2]]
+}
+
 fn flat(yaw: f32, forward: f32, left: f32) -> [f32; 3] {
     let y = yaw.to_radians();
     let (s, c) = y.sin_cos();
