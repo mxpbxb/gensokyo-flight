@@ -591,7 +591,7 @@ static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
 fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let Ok(mut c) = CLIENT.lock() else { return };
     if c.state.perk.rabbit() && !c.state.on {
-        let grounded = host.local_player().and_then(|p| p.entity().on_ground(host)).unwrap_or(false);
+        let grounded = boost::grounded(host);
         if e.jump && grounded {
             c.charge = (c.charge + 1).min(LEAP_MAX);
             c.holding = true;
@@ -616,7 +616,7 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
         && let Some(me) = host.local_player()
     {
         let m = me.entity();
-        let free = !m.on_ground(host).unwrap_or(true)
+        let free = !boost::grounded(host)
             && !me.abilities(host).is_some_and(|a| a.flying)
             && !mod_api::LivingRef::new(m).is_gliding(host).unwrap_or(false)
             && !m.is_in_water(host).unwrap_or(false)

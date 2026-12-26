@@ -362,6 +362,9 @@ pub(crate) fn local_velocity(host: &dyn ClientHost, last_at: &mut Option<[f64; 3
     let reported = me.and_then(|m| m.velocity(host)).unwrap_or_default();
     let at = me.and_then(|m| m.position(host));
     let was = std::mem::replace(last_at, at);
+    if let (Some(at), Some(was)) = (at, was) {
+        note_rise(at[1] - was[1]);
+    }
     // Where the player went this tick says how fast they fall; the velocity the game reports for
     // the local player can sit at a small constant and never read as a fall.
     if let (Some(at), Some(was)) = (at, was) {
@@ -373,6 +376,30 @@ pub(crate) fn local_velocity(host: &dyn ClientHost, last_at: &mut Option<[f64; 3
         return from_move(moved.map(|c| c as f32));
     }
     reported.map(|c| c as f32)
+}
+
+/// How far the local player rose (or fell, below 0) in each of their last two ticks.
+static RISES: Mutex<[f64; 2]> = Mutex::new([0.0; 2]);
+
+fn note_rise(dy: f64) {
+    if let Ok(mut r) = RISES.lock() {
+        *r = [r[1], dy];
+    }
+}
+
+/// Whether two ticks of rising or falling, one after the other, say a player is off the ground.
+fn airborne_by(rises: [f64; 2]) -> bool {
+    rises.iter().all(|dy| dy.abs() > 1.0e-4)
+}
+
+/// Whether the local player stands on the ground. The game keeps that flag on the server, so a
+/// client asking gets no answer; then it is told by how they moved.
+pub(crate) fn grounded(host: &dyn ClientHost) -> bool {
+    let me = host.local_player().map(|p| p.entity());
+    match me.and_then(|m| m.on_ground(host)) {
+        Some(on) => on,
+        None => !RISES.lock().is_ok_and(|r| airborne_by(*r)),
+    }
 }
 
 /// The velocity left after a tick in the air that moved the player `m`: drag across, gravity and
@@ -407,7 +434,7 @@ pub fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent
     }
     let me = host.local_player().map(|p| p.entity());
     let [yaw, pitch] = me.and_then(|m| m.rotation(host)).unwrap_or_default();
-    let grounded = me.and_then(|m| m.on_ground(host)).unwrap_or(true);
+    let grounded = grounded(host);
     let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
     let ask = Ask {
         forward: way(e.forward_key, e.backward_key),
@@ -481,6 +508,15 @@ mod tests {
             assert!((vy - SLOW_FALL).abs() < 1.0e-4, "{fw},{l}: {vy}");
             assert!(p[0].abs() + p[2].abs() > 0.1, "{fw},{l} carries the glide that way");
         }
+    }
+
+    #[test]
+    fn falling_or_rising_two_ticks_running_is_off_the_ground() {
+        assert!(airborne_by([-0.08, -0.16]), "falling");
+        assert!(airborne_by([0.42, 0.33]), "jumping");
+        assert!(!airborne_by([0.0, 0.0]), "standing");
+        assert!(!airborne_by([0.5, 0.0]), "a step up");
+        assert!(!airborne_by([0.0, -0.08]), "only just off an edge");
     }
 
     #[test]
