@@ -49,6 +49,8 @@ pub const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
 /// On each player flying under their heart now: Kappa Tech and Alice Dolls make the FE and
 /// Puppeteer specials half again as strong.
 pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
+/// On a rabbit who turned her charged leap off (Lunatic's Charged Leap spell).
+const LEAP_OFF_TAG: &str = "gensokyo_flight.leap_off";
 
 impl Special {
     /// Whether the special works with the heart off too: Nitori's FE and Alice's Puppeteer. The
@@ -481,6 +483,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 here,
                 hidden: boost::granted(host, uuid),
                 bat: form == Form::Bat,
+                leap_off: entity.tags(host).unwrap_or_default().iter().any(|t| t == LEAP_OFF_TAG),
                 flash: spells::flashing(uuid),
                 on: f.on,
                 focus: f.focus,
@@ -589,6 +592,8 @@ struct ClientState {
     hidden: bool,
     /// In Lunatic's bat form: W, A, S and D glide when not flying.
     bat: bool,
+    /// A rabbit with her charged leap turned off.
+    leap_off: bool,
     /// A spell just paid PE: the heart shows a moment wherever they are.
     flash: bool,
     on: bool,
@@ -632,7 +637,7 @@ fn encode(s: &ClientState) -> Vec<u8> {
     ];
     b.extend_from_slice(&s.pe.to_le_bytes());
     b.extend_from_slice(&s.max.to_le_bytes());
-    b.push(s.perk.code());
+    b.push(s.perk.code() | if s.leap_off { 0x80 } else { 0 });
     b
 }
 
@@ -655,7 +660,8 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         speed: f32::from(b[3]) / 100.0,
         pe: f32::from_le_bytes(b[4..8].try_into().ok()?),
         max: f32::from_le_bytes(b[8..12].try_into().ok()?),
-        perk: Perk::from_code(b.get(12).copied().unwrap_or(0)),
+        perk: Perk::from_code(b.get(12).copied().unwrap_or(0) & 0x7f),
+        leap_off: b.get(12).is_some_and(|p| p & 0x80 != 0),
     })
 }
 
@@ -685,7 +691,7 @@ static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
 
 fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let Ok(mut c) = CLIENT.lock() else { return };
-    if c.state.perk.rabbit() && !c.state.on {
+    if c.state.perk.rabbit() && !c.state.on && !c.state.leap_off {
         let grounded = boost::grounded(host);
         let tewi = c.state.perk == Perk::Tewi;
         if e.jump {
@@ -1134,6 +1140,7 @@ mod tests {
             here: true,
             hidden: false,
             bat: true,
+            leap_off: true,
             flash: true,
             on: true,
             focus: false,
