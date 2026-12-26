@@ -99,9 +99,9 @@ static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default:
 static TICKS: AtomicU64 = AtomicU64::new(0);
 /// Entity ids: how much harder each player's danmaku strikes, from their heart.
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
-/// Lunatic's character weapons: out of heart flight, each hit with one held spends a little PE for
-/// a little more damage, until the heart runs dry and has to refill.
-const PE_ITEMS: [&str; 3] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan"];
+/// Lunatic's character weapons and Reisen's gun: each hit with one held spends a little PE for a
+/// little more damage, in heart flight or out, until the heart runs dry and has to refill.
+const PE_ITEMS: [&str; 4] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun"];
 const PE_ITEM_BONUS: f32 = 0.05;
 const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
@@ -427,7 +427,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         } else {
             charges.remove(&id);
         }
-        if !f.on && f.heart.usable() && holding {
+        if f.heart.usable() && holding {
             let n = hits.iter().filter(|h| **h == id).count();
             if n > 0 && !endless {
                 f.heart.spend(PE_ITEM_COST * n as f32, &stats);
