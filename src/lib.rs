@@ -111,6 +111,26 @@ static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 /// up to [`CHARGE_BONUS`] more damage, while the heart is working.
 const CHARGE_TICKS: u32 = 40;
 const CHARGE_BONUS: f32 = 0.5;
+/// Momiji's Wolf Shield (Lunatic's spell asks for it with [`SHIELD_ASK_TAG`]): for
+/// [`SHIELD_TICKS`] it blocks all harm, for half her heart's PE and some saturation; while it is
+/// up each hit she lands costs [`SHIELD_HIT_SHARE`] of her heart, and with nothing to pay she
+/// can't strike.
+const SHIELD_ASK_TAG: &str = "gensokyo_flight.wolf_shield";
+const SHIELD_TICKS: u64 = 600;
+const SHIELD_SHARE: f32 = 0.5;
+const SHIELD_HIT_SHARE: f32 = 0.05;
+/// Hunger put on as the shield rises: 0.25 exhaustion a tick for 32 ticks, two food points.
+const SHIELD_HUNGER: (i32, i32) = (32, 49);
+/// Entity ids under the shield, and until which tick.
+static SHIELDED: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
+/// Of those, the ones whose heart can pay for a strike now.
+static SHIELD_STRIKE: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+static SHIELD_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+
+fn never_blocked(damage_type: &str) -> bool {
+    matches!(damage_type, "minecraft:out_of_world" | "minecraft:generic_kill")
+}
+
 static CHARGES: LazyLock<Mutex<HashMap<i32, u32>>> = LazyLock::new(Default::default);
 static CHARGED: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 
@@ -354,6 +374,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut specials = HashMap::new();
     let mut heartfelt = HashMap::new();
     let mut armed = HashSet::new();
+    let mut strike = HashSet::new();
+    let shield_hits: Vec<i32> = SHIELD_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
     let mut charged = HashMap::new();
     let mut charges = CHARGES.lock().map(|c| c.clone()).unwrap_or_default();
     let hits: Vec<i32> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
@@ -418,6 +440,44 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
             spare::second(host, uuid, full, stats.rate(), f.on && stats.special == Special::Vexp);
             spare::broom(host, p, f.on && stats.special == Special::Vexp);
+        }
+        let asked = entity.tags(host).unwrap_or_default().iter().any(|t| t == SHIELD_ASK_TAG);
+        if asked {
+            let _ = entity.remove_tag(host, SHIELD_ASK_TAG);
+            let up = SHIELDED.lock().is_ok_and(|s| s.contains_key(&id));
+            let cost = SHIELD_SHARE * stats.max;
+            if up {
+                let _ = p.action_bar(host, Text::literal("Your Wolf Shield is already up"));
+            } else if endless || (f.heart.usable() && f.heart.pe >= cost) {
+                if !endless {
+                    f.heart.spend(cost, &stats);
+                }
+                SHIELDED.lock().ok().map(|mut s| s.insert(id, tick + SHIELD_TICKS));
+                if let Some(living) = host.living(entity)
+                    && let Some(key) = host.effect_key("minecraft:hunger")
+                {
+                    living.add_effect(host, &mod_api::ActiveEffect::new(key, SHIELD_HUNGER.0, SHIELD_HUNGER.1, false, true, true));
+                }
+                let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds"));
+            } else {
+                let _ = p.action_bar(host, Text::literal("The Wolf Shield needs half your heart's PE"));
+            }
+        }
+        let shield_until = SHIELDED.lock().ok().and_then(|s| s.get(&id).copied());
+        if let Some(until) = shield_until {
+            if tick >= until || host.living(entity).and_then(|l| l.health(host)).is_some_and(|h| h <= 0.0) {
+                SHIELDED.lock().ok().map(|mut s| s.remove(&id));
+                let _ = p.action_bar(host, Text::literal("Wolf Shield down"));
+            } else {
+                let strikes = shield_hits.iter().filter(|h| **h == id).count();
+                let per = SHIELD_HIT_SHARE * stats.max;
+                if strikes > 0 && !endless {
+                    f.heart.spend(per * strikes as f32, &stats);
+                }
+                if endless || (f.heart.usable() && f.heart.pe >= per) {
+                    strike.insert(id);
+                }
+            }
         }
         let holding = holds_pe_item(host, entity);
         if holding && (endless || f.heart.working()) {
@@ -554,6 +614,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = CHARGED.lock() {
         *g = charged;
+    }
+    if let Ok(mut g) = SHIELD_STRIKE.lock() {
+        *g = strike;
     }
     if let Ok(mut g) = CHARGES.lock() {
         *g = charges;
@@ -1070,7 +1133,16 @@ impl mod_api::Hooks for Mod {
         {
             return Flow::Cancel;
         }
+        if SHIELDED.lock().is_ok_and(|s| s.contains_key(&event.entity)) && !never_blocked(event.source.damage_type) {
+            return Flow::Cancel;
+        }
         let causing = event.source.causing;
+        if causing != 0 && causing != event.entity && SHIELDED.lock().is_ok_and(|s| s.contains_key(&causing)) {
+            if !SHIELD_STRIKE.lock().is_ok_and(|s| s.contains(&causing)) {
+                return Flow::Cancel;
+            }
+            SHIELD_HITS.lock().ok().map(|mut h| if h.len() < 256 { h.push(causing) });
+        }
         if causing == 0 || causing == event.entity {
             return Flow::Continue;
         }
