@@ -22,7 +22,9 @@ pub(crate) const CLIMB: f32 = 0.42;
 pub(crate) const SLOW_FALL: f32 = -0.1;
 pub(crate) const QUICK_BOOST: f32 = 3.2;
 pub(crate) const ASSAULT: f32 = 1.1;
-pub(crate) const SIDE_DODGE: f32 = 3.0;
+/// An A or D kick in an assault boost: half a boost's reach sideways, and a little forward.
+pub(crate) const SIDE_DODGE: f32 = QUICK_BOOST * 0.5;
+pub(crate) const SIDE_FORWARD: f32 = 0.6;
 /// How fast A or D, held, carries an assault boost sideways, on top of its flight forward.
 pub(crate) const ASSAULT_STRAFE: f32 = 0.9;
 const QUICK_WAIT: u8 = 10;
@@ -96,6 +98,14 @@ pub(crate) struct Flight {
     assault_sent: bool,
 }
 
+/// The push for a tick of falling with W, A, S or D held and no flight: down no faster than a slow
+/// drift, carried the way the keys point.
+pub(crate) fn glide(v: [f32; 3], yaw: f32, forward: i8, left: i8) -> [f32; 3] {
+    let d = flat(yaw, f32::from(forward), f32::from(left));
+    let fall = if v[1] < SLOW_FALL { SLOW_FALL / 0.98 + 0.08 - v[1] } else { 0.0 };
+    [d[0] * HOVER / 0.91 - v[0], fall, d[2] * HOVER / 0.91 - v[2]]
+}
+
 fn flat(yaw: f32, forward: f32, left: f32) -> [f32; 3] {
     let y = yaw.to_radians();
     let (s, c) = y.sin_cos();
@@ -163,7 +173,8 @@ impl Flight {
                 if side && self.side_wait == 0 && afford(SIDE_PE) {
                     self.side_wait = SIDE_WAIT;
                     let d = flat(ask.yaw, 0.0, f32::from(ask.left));
-                    self.boost = Some(d.map(|c| c * SIDE_DODGE));
+                    let f = flat(ask.yaw, 1.0, 0.0);
+                    self.boost = Some([0, 1, 2].map(|i| d[i] * SIDE_DODGE + f[i] * SIDE_FORWARD));
                     self.spent.side += 1;
                 }
             }
@@ -189,6 +200,7 @@ impl Flight {
             let k = boost.unwrap_or([0.0; 3]);
             let t = [0, 1, 2].map(|i| l[i] * ASSAULT + s[i] * ASSAULT_STRAFE + k[i]);
             p = [across(t[0], v[0]), up(t[1], v[1]), across(t[2], v[2])];
+            return Some(p.map(|c| c.clamp(-3.9, 3.9)));
         } else {
             if a.grounded && boost.is_none() && !a.climb {
                 return None;
@@ -345,21 +357,22 @@ struct Client {
 /// The local player's velocity now, after this tick's drag and gravity: the game's own if it gives
 /// one, else worked out from how far they moved this tick (a single player's game reports none for
 /// its own player).
-fn local_velocity(host: &dyn ClientHost, last_at: &mut Option<[f64; 3]>) -> [f32; 3] {
+pub(crate) fn local_velocity(host: &dyn ClientHost, last_at: &mut Option<[f64; 3]>) -> [f32; 3] {
     let me = host.local_player().map(|p| p.entity());
     let reported = me.and_then(|m| m.velocity(host)).unwrap_or_default();
     let at = me.and_then(|m| m.position(host));
     let was = std::mem::replace(last_at, at);
-    if reported.iter().any(|c| *c != 0.0) {
-        return reported.map(|c| c as f32);
+    // Where the player went this tick says how fast they fall; the velocity the game reports for
+    // the local player can sit at a small constant and never read as a fall.
+    if let (Some(at), Some(was)) = (at, was) {
+        let moved = [0, 1, 2].map(|i| at[i] - was[i]);
+        // A jump of more than a few blocks is a teleport, not a move.
+        if moved.iter().any(|c| c.abs() > 8.0) {
+            return [0.0; 3];
+        }
+        return from_move(moved.map(|c| c as f32));
     }
-    let (Some(at), Some(was)) = (at, was) else { return [0.0; 3] };
-    let moved = [0, 1, 2].map(|i| at[i] - was[i]);
-    // A jump of more than a few blocks is a teleport, not a move.
-    if moved.iter().any(|c| c.abs() > 8.0) {
-        return [0.0; 3];
-    }
-    from_move(moved.map(|c| c as f32))
+    reported.map(|c| c as f32)
 }
 
 /// The velocity left after a tick in the air that moved the player `m`: drag across, gravity and
@@ -438,6 +451,46 @@ mod tests {
 
     fn ask(forward: i8, left: i8, climb: bool) -> Ask {
         Ask { forward, left, climb, grounded: false, yaw: 0.0, pitch: 0.0 }
+    }
+
+    #[test]
+    fn an_assault_side_kick_is_half_a_boost_with_a_little_forward() {
+        let mut f = Flight::default();
+        f.keys(ask(0, 0, false), false, true, 400.0);
+        assert!(f.assault);
+        let _ = f.push([0.0; 3], 400.0);
+        f.keys(ask(0, -1, false), false, false, 400.0);
+        let kicked = f.push([0.0; 3], 400.0).unwrap();
+        f.keys(ask(0, -1, false), false, false, 400.0);
+        let held = f.push([0.0; 3], 400.0).unwrap();
+        // Facing south (+z): D goes -x, forward +z.
+        let side = (held[0] - kicked[0]) * 0.91;
+        let ahead = (kicked[2] - held[2]) * 0.91;
+        assert!((side - QUICK_BOOST * 0.5).abs() < 1.0e-3, "half a boost sideways: {side}");
+        assert!((ahead - SIDE_FORWARD).abs() < 1.0e-3, "a little forward: {ahead}");
+    }
+
+    #[test]
+    fn wasd_alone_glides_down_and_space_is_not_needed() {
+        let mut f = Flight::default();
+        for (fw, l) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            f.keys(ask(fw, l, false), false, false, 0.0);
+            let v = from_move([0.0, -0.4, 0.0]);
+            let p = f.push(v, 0.0).unwrap();
+            let vy = (v[1] + p[1] - 0.08) * 0.98;
+            assert!((vy - SLOW_FALL).abs() < 1.0e-4, "{fw},{l}: {vy}");
+            assert!(p[0].abs() + p[2].abs() > 0.1, "{fw},{l} carries the glide that way");
+        }
+    }
+
+    #[test]
+    fn a_glide_without_flight_drifts_down_the_way_the_keys_point() {
+        let v = from_move([0.0, -0.5, 0.0]);
+        let p = glide(v, 0.0, 1, 0);
+        assert!((((v[1] + p[1]) - 0.08) * 0.98 - SLOW_FALL).abs() < 1.0e-4);
+        assert!(((v[2] + p[2]) * 0.91 - HOVER).abs() < 1.0e-4, "W, facing south: +z");
+        let p = glide([0.0, 0.2, 0.0], 0.0, 0, 1);
+        assert_eq!(p[1], 0.0, "rising: left alone");
     }
 
     #[test]

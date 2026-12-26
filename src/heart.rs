@@ -7,6 +7,9 @@
 
 use crate::roster::{Special, Stats};
 
+/// A Redline heart refills after running dry at half its kind's Redline pace.
+pub(crate) const REDLINE_PACE: f32 = 0.5;
+
 /// Seconds a heart (not a Redline one) stays locked after running dry.
 pub const LOCKOUT: f32 = 6.0;
 /// What the Doll Charger takes.
@@ -109,7 +112,7 @@ impl Heart {
         }
         self.idle += seconds;
         if self.dry {
-            self.pe = (self.pe + stats.rate() * stats.kind.redline() * seconds).min(stats.max);
+            self.pe = (self.pe + stats.rate() * stats.kind.redline() * REDLINE_PACE * seconds).min(stats.max);
             if self.pe >= stats.max {
                 self.dry = false;
             }
@@ -215,18 +218,18 @@ mod tests {
         assert_eq!(h.locked, 0.0, "no lockout");
         h.tick(1.0, &s);
         assert!(
-            (h.pe - s.rate()).abs() < 1e-3,
-            "a Balanced heart: no faster than usual"
+            (h.pe - s.rate() * REDLINE_PACE).abs() < 1e-3,
+            "a Balanced heart: half its usual pace"
         );
         let s = stats(Some("lunatic:hong_meiling"));
         let mut h = awake(&s);
         drain(&mut h, &s);
         h.tick(1.0, &s);
         assert!(
-            (h.pe - s.rate() * 2.5).abs() < 1e-3,
+            (h.pe - s.rate() * 2.5 * REDLINE_PACE).abs() < 1e-3,
             "a Capacity heart: far faster"
         );
-        h.tick(60.0, &s);
+        h.tick(120.0, &s);
         assert_eq!(h.pe, s.max);
         let s = stats(Some("lunatic:inubashiri_momiji"));
         h.tick(10.0, &s);
