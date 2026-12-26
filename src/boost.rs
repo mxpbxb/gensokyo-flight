@@ -55,17 +55,20 @@ pub(crate) struct Spent {
     pub side: u8,
     pub in_assault: bool,
     pub air: u8,
+    /// The assault boost ended by Caps Lock: the kick.
+    pub kick: u8,
 }
 
 impl Spent {
     pub(crate) fn encode(&self) -> Vec<u8> {
-        vec![self.climb, self.quick, self.assault, self.side, u8::from(self.in_assault), self.air]
+        vec![self.climb, self.quick, self.assault, self.side, u8::from(self.in_assault), self.air, self.kick]
     }
 
     pub(crate) fn decode(b: &[u8]) -> Option<Self> {
         let [climb, quick, assault, side, ab, rest @ ..] = b else { return None };
         let air = rest.first().copied().unwrap_or(0);
-        Some(Self { climb: *climb, quick: *quick, assault: *assault, side: *side, in_assault: *ab != 0, air })
+        let kick = rest.get(1).copied().unwrap_or(0);
+        Some(Self { climb: *climb, quick: *quick, assault: *assault, side: *side, in_assault: *ab != 0, air, kick })
     }
 
     pub(crate) fn pe(&self) -> f32 {
@@ -77,7 +80,7 @@ impl Spent {
     }
 
     fn any(&self) -> bool {
-        self.climb + self.quick + self.assault + self.side + self.air > 0
+        self.climb + self.quick + self.assault + self.side + self.air + self.kick > 0
     }
 }
 
@@ -88,6 +91,7 @@ pub(crate) struct Flight {
     pub creative: bool,
     shift_was: bool,
     caps_was: bool,
+    climb_was: bool,
     tap: u8,
     left_was: i8,
     quick_wait: [u8; 4],
@@ -148,13 +152,19 @@ impl Flight {
         self.shift_was = shift;
         let toggle = caps && !self.caps_was;
         self.caps_was = caps;
+        let jumped = ask.climb && !self.climb_was;
+        self.climb_was = ask.climb;
         let afford = |c: f32| pe >= c;
         if toggle {
             if self.assault {
                 self.assault = false;
+                self.spent.kick = 1;
+                self.aloft = ALOFT;
             } else if afford(ASSAULT_START) {
                 self.assault = true;
             }
+        } else if jumped && self.assault {
+            self.assault = false;
         }
         if dash && !self.assault {
             let (forward, left) = if ask.forward == 0 && ask.left == 0 { (1, 0) } else { (ask.forward, ask.left) };
@@ -249,6 +259,8 @@ impl Flight {
 pub const STATE: &str = "gensokyo_flight_native:boost";
 pub const SPENT: &str = "gensokyo_flight_native:boost_spent";
 const ASSAULT_TAG: &str = "gensokyo_flight.assault";
+/// Set when Caps Lock ends an assault boost, for the granting mod to answer and clear.
+const KICK_TAG: &str = "gensokyo_flight.kick";
 const KICKED_TAG: &str = "gensokyo_flight.kicked";
 pub(crate) const CAPS_LOCK: &str = "key.keyboard.caps.lock";
 
@@ -348,6 +360,9 @@ pub fn spent(host: &mut dyn ServerHost, player: PlayerRef, bytes: &[u8]) {
         let _ = entity.reset_fall_distance(host);
     }
     let _ = if s.in_assault { entity.add_tag(host, ASSAULT_TAG) } else { entity.remove_tag(host, ASSAULT_TAG) };
+    if s.kick > 0 {
+        let _ = entity.add_tag(host, KICK_TAG);
+    }
 }
 
 #[derive(Default)]
@@ -595,6 +610,26 @@ mod tests {
     }
 
     #[test]
+    fn caps_lock_kicks_and_space_only_cancels() {
+        let mut f = Flight::default();
+        f.keys(ask(1, 0, false), false, true, 400.0);
+        f.keys(ask(1, 0, false), false, false, 400.0);
+        f.keys(ask(1, 0, false), false, true, 400.0);
+        assert!(!f.assault);
+        let s = f.take_spent().unwrap();
+        assert_eq!(s.kick, 1, "Caps Lock again is the kick");
+        assert_eq!(Spent::decode(&s.encode()).map(|d| d.kick), Some(1));
+        let carried = f.push([1.0, 0.0, 0.0], 400.0).unwrap();
+        assert!(carried[0].abs() < 1.0e-5, "the kick keeps its speed for a while");
+        let mut g = Flight::default();
+        g.keys(ask(1, 0, false), false, true, 400.0);
+        g.keys(ask(1, 0, false), false, false, 400.0);
+        g.keys(ask(1, 0, true), false, false, 400.0);
+        assert!(!g.assault, "Space ends it");
+        assert_eq!(g.take_spent().map(|s| s.kick), Some(0), "with no kick");
+    }
+
+    #[test]
     fn creative_boosts_never_wait() {
         let mut f = Flight { creative: true, ..Flight::default() };
         for _ in 0..3 {
@@ -644,7 +679,7 @@ mod tests {
         g.grounded = true;
         f.keys(g, false, false, 400.0);
         assert_eq!(f.push([0.0; 3], 400.0), None);
-        let s = Spent { climb: 20, quick: 1, assault: 20, side: 1, in_assault: true, air: 20 };
+        let s = Spent { climb: 20, quick: 1, assault: 20, side: 1, in_assault: true, air: 20, kick: 0 };
         assert_eq!(Spent::decode(&s.encode()), Some(s));
         assert!((s.pe() - (AIR_PE + CLIMB_PE + QUICK_PE + ASSAULT_PE + SIDE_PE)).abs() < 1.0e-5);
     }
