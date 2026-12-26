@@ -107,6 +107,16 @@ const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
 static PE_ARMED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+/// Damage charging for those weapons: ticks held since the last hit, up to [`CHARGE_TICKS`], for
+/// up to [`CHARGE_BONUS`] more damage, while the heart is working.
+const CHARGE_TICKS: u32 = 40;
+const CHARGE_BONUS: f32 = 0.5;
+static CHARGES: LazyLock<Mutex<HashMap<i32, u32>>> = LazyLock::new(Default::default);
+static CHARGED: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
+
+fn charge_share(ticks: u32) -> f32 {
+    CHARGE_BONUS * ticks.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32
+}
 
 fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
     let Some(living) = host.living(entity) else { return false };
@@ -357,6 +367,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut specials = HashMap::new();
     let mut heartfelt = HashMap::new();
     let mut armed = HashSet::new();
+    let mut charged = HashMap::new();
+    let mut charges = CHARGES.lock().map(|c| c.clone()).unwrap_or_default();
     let hits: Vec<i32> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
@@ -420,7 +432,15 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             spare::second(host, uuid, full, stats.rate(), f.on && stats.special == Special::Vexp);
             spare::broom(host, p, f.on && stats.special == Special::Vexp);
         }
-        if !f.on && f.heart.usable() && holds_pe_item(host, entity) {
+        let holding = holds_pe_item(host, entity);
+        if holding && (endless || f.heart.working()) {
+            let c = charges.entry(id).or_insert(0);
+            *c = if hits.contains(&id) { 0 } else { (*c + 1).min(CHARGE_TICKS) };
+            charged.insert(id, charge_share(*c));
+        } else {
+            charges.remove(&id);
+        }
+        if !f.on && f.heart.usable() && holding {
             let n = hits.iter().filter(|h| **h == id).count();
             if n > 0 && !endless {
                 f.heart.spend(PE_ITEM_COST * n as f32, &stats);
@@ -485,7 +505,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let working = if f.on || stats.special.always() { stats.special } else { Special::None };
         specials.insert(id, working);
-        if f.on {
+        if f.on && (endless || f.heart.working()) {
             heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max, stats.special == Special::Danmaku));
         }
         let perk = Perk::of(characters::of(uuid).as_deref());
@@ -544,6 +564,12 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = PE_ARMED.lock() {
         *g = armed;
+    }
+    if let Ok(mut g) = CHARGED.lock() {
+        *g = charged;
+    }
+    if let Ok(mut g) = CHARGES.lock() {
+        *g = charges;
     }
 }
 
@@ -1086,8 +1112,13 @@ impl mod_api::Hooks for Mod {
         if !melee && let Some(share) = HEARTFELT.lock().ok().and_then(|h| h.get(&causing).copied()) {
             k *= 1.0 + share;
         }
-        if PE_ARMED.lock().is_ok_and(|a| a.contains(&causing)) {
+        let armed = PE_ARMED.lock().is_ok_and(|a| a.contains(&causing));
+        if armed {
             k *= 1.0 + PE_ITEM_BONUS;
+        }
+        let charge = CHARGED.lock().ok().and_then(|mut c| c.insert(causing, 0.0)).unwrap_or(0.0);
+        k *= 1.0 + charge;
+        if armed || charge > 0.0 {
             PE_HITS.lock().ok().map(|mut h| if h.len() < 256 { h.push(causing) });
         }
         if k != 1.0 {
@@ -1160,6 +1191,13 @@ impl mod_api::Hooks for Mod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_charge_fills_over_two_seconds() {
+        assert_eq!(charge_share(0), 0.0);
+        assert_eq!(charge_share(20), 0.25);
+        assert_eq!(charge_share(400), 0.5);
+    }
 
     #[test]
     fn the_overworld_needs_the_command() {

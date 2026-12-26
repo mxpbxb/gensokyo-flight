@@ -46,6 +46,11 @@ impl Heart {
         self.pe.max(0.0)
     }
 
+    /// Whether it is working: awake and not locked out (what unlocks danmaku charging).
+    pub fn working(&self) -> bool {
+        self.awake && self.locked <= 0.0
+    }
+
     /// Whether it can pay for flight now.
     pub fn usable(&self) -> bool {
         self.awake && self.locked <= 0.0 && self.pe > 0.0
