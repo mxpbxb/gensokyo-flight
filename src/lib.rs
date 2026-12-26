@@ -116,6 +116,10 @@ const CHARGE_BONUS: f32 = 0.5;
 /// up each hit she lands costs [`SHIELD_HIT_SHARE`] of her heart, and with nothing to pay she
 /// can't strike.
 const SHIELD_ASK_TAG: &str = "gensokyo_flight.wolf_shield";
+/// On a player whose heart can pay a spell shot's PE now (Touhou Items reads it for Seiga's
+/// danmaku); a shot that used it asks for the PE with [`PE_SPEND_TAG`].
+const PE_READY_TAG: &str = "gensokyo_flight.pe_ready";
+const PE_SPEND_TAG: &str = "gensokyo_flight.pe_spend";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
 const SHIELD_HIT_SHARE: f32 = 0.05;
@@ -461,6 +465,19 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds"));
             } else {
                 let _ = p.action_bar(host, Text::literal("The Wolf Shield needs half your heart's PE"));
+            }
+        }
+        {
+            let tags = entity.tags(host).unwrap_or_default();
+            if tags.iter().any(|t| t == PE_SPEND_TAG) {
+                let _ = entity.remove_tag(host, PE_SPEND_TAG);
+                if !endless {
+                    f.heart.spend(PE_ITEM_COST, &stats);
+                }
+            }
+            let ready = endless || (f.heart.usable() && f.heart.pe >= PE_ITEM_COST);
+            if ready != tags.iter().any(|t| t == PE_READY_TAG) {
+                let _ = if ready { entity.add_tag(host, PE_READY_TAG) } else { entity.remove_tag(host, PE_READY_TAG) };
             }
         }
         let shield_until = SHIELDED.lock().ok().and_then(|s| s.get(&id).copied());
