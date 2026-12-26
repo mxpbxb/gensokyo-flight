@@ -2,6 +2,7 @@
 //! it, your Lunatic character sets how fast you fly and what your heart is like, and Shift is focus.
 //! Characters' perks and abilities (Tewi's luck, Eirin's heal and the rest) are Lunatic's own now.
 
+mod ban;
 mod boost;
 mod spare;
 pub mod spells;
@@ -856,6 +857,27 @@ impl mod_api::Hooks for Mod {
     }
 
     /// No fall damage anywhere in Gensokyo.
+    /// Nothing of Alice Dolls, Kappa Tech or Yukari Gaps is placed or used in Gensokyo.
+    #[listener(priority = 1000)]
+    fn right_click_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
+        ban::right_click_item(host, event)
+    }
+
+    #[listener(priority = 1000)]
+    fn right_click_block(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickBlockEvent<'_>) -> Flow {
+        ban::right_click_block(host, event)
+    }
+
+    #[listener(priority = 1000)]
+    fn entity_place(&self, host: &mut dyn ServerHost, event: &mut mod_api::EntityPlaceEvent) -> Flow {
+        ban::entity_place(host, event)
+    }
+
+    #[listener(priority = 1000)]
+    fn entity_interact(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::EntityInteractEvent<'_>) -> Option<mod_api::InteractionResult> {
+        ban::entity_interact(host, event)
+    }
+
     fn living_fall(
         &self,
         _: &dyn mod_api::LoopContext,
