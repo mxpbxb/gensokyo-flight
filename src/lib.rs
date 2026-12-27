@@ -101,7 +101,7 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Lunatic's character weapons and Reisen's gun: each hit with one held spends a little PE for a
 /// little more damage, in heart flight or out, until the heart runs dry and has to refill.
-const PE_ITEMS: [&str; 4] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun"];
+const PE_ITEMS: [&str; 5] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun", "lunatic:patchouli_grimoire"];
 const PE_ITEM_BONUS: f32 = 0.05;
 const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
@@ -120,6 +120,10 @@ const SHIELD_ASK_TAG: &str = "gensokyo_flight.wolf_shield";
 /// danmaku); a shot that used it asks for the PE with [`PE_SPEND_TAG`].
 const PE_READY_TAG: &str = "gensokyo_flight.pe_ready";
 const PE_SPEND_TAG: &str = "gensokyo_flight.pe_spend";
+/// Whole PE in the heart now, as `gensokyo_flight.pe_level.<n>`, and a price in tenths of PE to take
+/// as `gensokyo_flight.pe_cost.<tenths>` (Patchouli's Grimoire's cards).
+const PE_LEVEL_TAG: &str = "gensokyo_flight.pe_level.";
+const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
 const SHIELD_HIT_SHARE: f32 = 0.05;
@@ -474,6 +478,21 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 if !endless {
                     f.heart.spend(PE_ITEM_COST, &stats);
                 }
+            }
+            for t in tags.iter().filter(|t| t.starts_with(PE_COST_TAG)) {
+                let tenths: f32 = t[PE_COST_TAG.len()..].parse().unwrap_or(0.0);
+                let _ = entity.remove_tag(host, t);
+                if !endless {
+                    f.heart.spend(tenths / 10.0, &stats);
+                }
+            }
+            let level = if endless { 999 } else if f.heart.usable() { f.heart.pe.floor() as i32 } else { 0 };
+            let shown = format!("{PE_LEVEL_TAG}{level}");
+            if !tags.iter().any(|t| *t == shown) {
+                for t in tags.iter().filter(|t| t.starts_with(PE_LEVEL_TAG)) {
+                    let _ = entity.remove_tag(host, t);
+                }
+                let _ = entity.add_tag(host, &shown);
             }
             let ready = endless || (f.heart.usable() && f.heart.pe >= PE_ITEM_COST);
             if ready != tags.iter().any(|t| t == PE_READY_TAG) {
