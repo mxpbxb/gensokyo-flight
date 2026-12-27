@@ -108,10 +108,15 @@ const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
 static PE_ARMED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
-/// Damage charging for those weapons: ticks held since the last hit, up to [`CHARGE_TICKS`], for
-/// up to [`CHARGE_BONUS`] more damage, while the heart is working.
+/// Damage charging for those weapons: ticks the use key has been held down since the last hit, up
+/// to [`CHARGE_TICKS`], for up to [`CHARGE_BONUS`] more damage, while the heart is working. Let go,
+/// the charge stays until the next hit; it builds only while held, as the doll's off-hand fire.
 const CHARGE_TICKS: u32 = 40;
 const CHARGE_BONUS: f32 = 0.5;
+/// A held use key repeats its click every few ticks: a gap longer than this is a let-go.
+const HOLD_GAP: u64 = 6;
+/// Per player: the tick of their last use click with one of those weapons.
+static USE_CLICKS: LazyLock<Mutex<HashMap<u128, u64>>> = LazyLock::new(Default::default);
 /// Momiji's Wolf Shield (Lunatic's spell asks for it with [`SHIELD_ASK_TAG`]): for
 /// [`SHIELD_TICKS`] it blocks all harm, for half her heart's PE and some saturation; while it is
 /// up each hit she lands costs [`SHIELD_HIT_SHARE`] of her heart, and with nothing to pay she
@@ -532,8 +537,16 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let holding = holds_pe_item(host, entity);
         if holding && (endless || f.heart.working()) {
+            let clicked = USE_CLICKS.lock().ok().and_then(|u| u.get(&uuid).copied()).is_some_and(|t| tick.saturating_sub(t) <= HOLD_GAP);
+            let using = host.living(entity).and_then(|l| l.item_use_remaining(host)).is_some_and(|r| r > 0);
             let c = charges.entry(id).or_insert(0);
-            *c = if hits.contains(&id) { 0 } else { (*c + 1).min(CHARGE_TICKS) };
+            *c = if hits.contains(&id) {
+                0
+            } else if clicked || using {
+                (*c + 1).min(CHARGE_TICKS)
+            } else {
+                *c
+            };
             charged.insert(id, charge_share(*c));
         } else {
             charges.remove(&id);
@@ -1124,6 +1137,15 @@ impl mod_api::Hooks for Mod {
     /// Nothing of Alice Dolls, Kappa Tech or Yukari Gaps is placed or used in Gensokyo.
     #[listener(priority = 1000)]
     fn right_click_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
+        if let mod_api::HostSide::Server(h) = &host
+            && PE_ITEMS.contains(&event.click.stack.item().id(*h).as_str())
+            && let Ok(mut u) = USE_CLICKS.lock()
+        {
+            if u.len() > 256 {
+                u.clear();
+            }
+            u.insert(event.click.player, TICKS.load(Ordering::Relaxed));
+        }
         ban::right_click_item(host, event)
     }
 
