@@ -890,7 +890,7 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let way = |plus: bool, minus: bool| i8::from(plus) - i8::from(minus);
     let (forward_key, left_key) = (way(e.forward_key, e.backward_key), way(e.left_key, e.right_key));
     c.glide = None;
-    if c.state.bat && !c.state.on && (forward_key != 0 || left_key != 0)
+    if c.state.bat && !c.state.on && !boost::active() && (forward_key != 0 || left_key != 0)
         && let Some(me) = host.local_player()
     {
         let m = me.entity();

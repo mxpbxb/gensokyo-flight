@@ -22,14 +22,17 @@ pub(crate) const CLIMB: f32 = 0.42;
 pub(crate) const SLOW_FALL: f32 = -0.1;
 pub(crate) const QUICK_BOOST: f32 = 3.2;
 pub(crate) const ASSAULT: f32 = 1.1;
-/// An A or D kick in an assault boost: a sideways speed that fades over a few ticks, about six
-/// blocks in all (SIDE_DODGE / (1 - SIDE_FADE)), and a little forward.
-pub(crate) const SIDE_DODGE: f32 = 1.5;
+/// An A or D press in an assault boost: one quick sideways burst, as a Shift dash to the side but
+/// half as strong, over in a few ticks (about SIDE_DODGE / (1 - SIDE_FADE) blocks), a little forward.
+/// Held keys do nothing more; a new press waits for the recharge.
+pub(crate) const SIDE_DODGE: f32 = QUICK_BOOST / 2.0;
 pub(crate) const SIDE_FORWARD: f32 = 0.3;
-pub(crate) const SIDE_FADE: f32 = 0.75;
+pub(crate) const SIDE_FADE: f32 = 0.5;
 const QUICK_WAIT: u8 = 10;
-/// A tenth of a second between A or D kicks, either side.
-const SIDE_WAIT: u8 = 2;
+/// One recharge for both sides after an A or D burst: a second.
+const SIDE_WAIT: u8 = 20;
+/// How fast boost flight lets you drift down with a direction key held.
+pub(crate) const BOOST_FALL: f32 = -0.35;
 const ALOFT: u8 = 20;
 const CARRY: u8 = 12;
 pub(crate) const AIR_PE: f32 = 0.5;
@@ -244,8 +247,8 @@ impl Flight {
                 p[1] = up(CLIMB, v[1]);
             } else if self.aloft > 0 {
                 p[1] = up(0.0, v[1]);
-            } else if moving && v[1] < SLOW_FALL {
-                p[1] = up(SLOW_FALL, v[1]);
+            } else if moving && v[1] < BOOST_FALL {
+                p[1] = up(BOOST_FALL, v[1]);
             }
         }
         if let Some(b) = boost {
@@ -556,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn an_assault_side_kick_moves_about_six_blocks() {
+    fn an_assault_side_kick_is_one_short_burst() {
         let mut f = Flight::default();
         f.keys(ask(0, 0, false), false, true, 400.0);
         assert!(f.assault);
@@ -566,7 +569,7 @@ mod tests {
             f.keys(ask(0, if t == 0 { -1 } else { 0 }, false), false, true, 400.0);
             side -= f.push([0.0; 3], 400.0).map_or(0.0, |v| v[0]);
         }
-        assert!((5.0..7.5).contains(&side), "about six blocks sideways: {side}");
+        assert!((2.5..4.5).contains(&side), "a short burst sideways: {side}");
     }
 
     #[test]
@@ -591,9 +594,9 @@ mod tests {
     fn steering_drifts_down_slowly_and_nothing_held_drops_straight() {
         let mut f = Flight::default();
         f.keys(ask(1, 0, false), false, false, 400.0);
-        let p = f.push([0.0, -0.3, 0.0], 400.0).unwrap();
-        let vy = (-0.3 + p[1] - 0.08) * 0.98;
-        assert!((vy - SLOW_FALL).abs() < 1.0e-4, "drifts down: {vy}");
+        let p = f.push([0.0, -0.6, 0.0], 400.0).unwrap();
+        let vy = (-0.6 + p[1] - 0.08) * 0.98;
+        assert!((vy - BOOST_FALL).abs() < 1.0e-4, "drifts down: {vy}");
         let vz = p[2] * 0.91;
         assert!((vz - HOVER).abs() < 1.0e-4, "facing south, W goes +z");
         f.keys(ask(0, 0, false), false, false, 400.0);
@@ -617,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn assault_side_kicks_wait_a_tenth_and_never_drift() {
+    fn assault_side_kicks_share_one_recharge_and_never_drift() {
         let mut f = Flight::default();
         f.keys(ask(1, 0, false), false, true, 400.0);
         f.take_spent();
@@ -631,9 +634,11 @@ mod tests {
         assert!((held[0] - straight[0]).abs() < 1.0e-3, "held A adds nothing once the side boost has faded");
         f.keys(ask(1, -1, false), false, false, 400.0);
         assert_eq!(f.take_spent().map(|s| s.side), Some(0), "D a tick later waits");
-        f.keys(ask(1, 1, false), false, false, 400.0);
+        for _ in 0..SIDE_WAIT {
+            f.keys(ask(1, 0, false), false, false, 400.0);
+        }
         f.keys(ask(1, -1, false), false, false, 400.0);
-        assert_eq!(f.take_spent().map(|s| s.side), Some(1), "after a tenth, D kicks");
+        assert_eq!(f.take_spent().map(|s| s.side), Some(1), "after the recharge, D kicks");
         assert!((SIDE_PE - QUICK_PE / 2.0).abs() < 1.0e-6);
     }
 
