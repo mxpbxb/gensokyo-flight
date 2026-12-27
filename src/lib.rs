@@ -5,6 +5,7 @@
 mod ban;
 mod boost;
 mod spare;
+mod wolf;
 pub mod spells;
 pub mod characters;
 mod heart;
@@ -133,6 +134,8 @@ const SHIELD_HUNGER: (i32, i32) = (32, 49);
 static SHIELDED: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
 /// Of those, the ones whose heart can pay for a strike now.
 static SHIELD_STRIKE: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+/// Shielded players raising their Wolf Shield this tick: only then does it block.
+static RAISED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SHIELD_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 
 fn never_blocked(damage_type: &str) -> bool {
@@ -442,6 +445,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 }
             }
         }
+        if tick % 20 == 0 && !SHIELDED.lock().is_ok_and(|s| s.contains_key(&id)) {
+            wolf::tidy(host, uuid);
+        }
         if tick % 20 == 0 {
             let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
             let _ = SHOWN.set(host, Holder::Player(uuid), (f.heart.shown().floor() as i32, stats.max.round() as i32));
@@ -466,7 +472,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 {
                     living.add_effect(host, &mod_api::ActiveEffect::new(key, SHIELD_HUNGER.0, SHIELD_HUNGER.1, false, true, true));
                 }
-                let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds"));
+                wolf::raise(host, uuid);
+                let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds. Raise it to block"));
             } else {
                 let _ = p.action_bar(host, Text::literal("The Wolf Shield needs half your heart's PE"));
             }
@@ -503,8 +510,12 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         if let Some(until) = shield_until {
             if tick >= until || host.living(entity).and_then(|l| l.health(host)).is_some_and(|h| h <= 0.0) {
                 SHIELDED.lock().ok().map(|mut s| s.remove(&id));
+                RAISED.lock().ok().map(|mut s| s.remove(&id));
+                wolf::lower(host, uuid);
                 let _ = p.action_bar(host, Text::literal("Wolf Shield down"));
             } else {
+                let raised = host.living(entity).and_then(|l| l.is_blocking(host)) == Some(true);
+                RAISED.lock().ok().map(|mut s| if raised { s.insert(id) } else { s.remove(&id) });
                 let strikes = shield_hits.iter().filter(|h| **h == id).count();
                 let per = SHIELD_HIT_SHARE * stats.max;
                 if strikes > 0 && !endless {
@@ -1169,7 +1180,10 @@ impl mod_api::Hooks for Mod {
         {
             return Flow::Cancel;
         }
-        if SHIELDED.lock().is_ok_and(|s| s.contains_key(&event.entity)) && !never_blocked(event.source.damage_type) {
+        if SHIELDED.lock().is_ok_and(|s| s.contains_key(&event.entity))
+            && RAISED.lock().is_ok_and(|s| s.contains(&event.entity))
+            && !never_blocked(event.source.damage_type)
+        {
             return Flow::Cancel;
         }
         let causing = event.source.causing;
