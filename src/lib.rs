@@ -538,7 +538,14 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let holding = holds_pe_item(host, entity);
         if holding && (endless || f.heart.working()) {
             let clicked = USE_CLICKS.lock().ok().and_then(|u| u.get(&uuid).copied()).is_some_and(|t| tick.saturating_sub(t) <= HOLD_GAP);
-            let using = host.living(entity).and_then(|l| l.item_use_remaining(host)).is_some_and(|r| r > 0);
+            let using = host.living(entity).is_some_and(|l| {
+                let slot = match l.used_item_hand(host) {
+                    Some(mod_api::Hand::Main) => mod_api::EquipmentSlot::MainHand,
+                    Some(mod_api::Hand::Off) => mod_api::EquipmentSlot::OffHand,
+                    None => return false,
+                };
+                l.equipment(host, slot).is_some_and(|s| PE_ITEMS.contains(&s.item().id(host).as_str()))
+            });
             let c = charges.entry(id).or_insert(0);
             *c = if hits.contains(&id) {
                 0
