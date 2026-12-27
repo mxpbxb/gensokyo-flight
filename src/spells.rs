@@ -23,6 +23,25 @@ const FLASH: Duration = Duration::from_secs(3);
 
 static CASTER: Mutex<Option<u128>> = Mutex::new(None);
 static FLASHED: LazyLock<Mutex<HashMap<u128, Instant>>> = LazyLock::new(Default::default);
+/// Per player: saturation (then food) spells have cost, for the server tick to take.
+static OWED_FOOD: LazyLock<Mutex<HashMap<u128, f32>>> = LazyLock::new(Default::default);
+
+/// Food level and saturation after `take` is paid: saturation first, then whole food points.
+pub fn after_meal(level: i32, saturation: f32, take: f32) -> (i32, f32) {
+    let from_saturation = take.min(saturation.max(0.0));
+    let saturation = saturation - from_saturation;
+    let rest = take - from_saturation;
+    if rest <= 1e-4 {
+        return (level, saturation);
+    }
+    let level = (level - rest.ceil() as i32).max(0);
+    (level, saturation.min(level as f32))
+}
+
+/// The saturation `player`'s spells still owe, taken from the queue.
+pub fn take_owed_food(player: u128) -> f32 {
+    OWED_FOOD.lock().ok().and_then(|mut o| o.remove(&player)).unwrap_or(0.0)
+}
 /// Players whose current cast has been looked at, and the effect spells already lengthened.
 static CAST_SEEN: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
 static EFFECTS_SEEN: LazyLock<Mutex<HashMap<u128, HashSet<String>>>> = LazyLock::new(Default::default);
@@ -90,6 +109,9 @@ pub fn pay(points: i32) -> Option<f32> {
     if let Ok(mut m) = FLASHED.lock() {
         m.insert(player, Instant::now());
     }
+    if sat > 0.0 && let Ok(mut o) = OWED_FOOD.lock() {
+        *o.entry(player).or_insert(0.0) += sat;
+    }
     Some(sat)
 }
 
@@ -133,6 +155,13 @@ pub fn effects_now(player: u128, running: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spell_eats_saturation_before_food() {
+        assert_eq!(after_meal(20, 5.0, 2.0), (20, 3.0));
+        assert_eq!(after_meal(20, 1.0, 2.5), (18, 0.0));
+        assert_eq!(after_meal(1, 0.0, 3.0), (0, 0.0));
+    }
 
     #[test]
     fn a_fifth_less_and_a_quarter_longer() {

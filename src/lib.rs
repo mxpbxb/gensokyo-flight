@@ -128,8 +128,8 @@ const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
 const SHIELD_HIT_SHARE: f32 = 0.05;
-/// Hunger put on as the shield rises: 0.25 exhaustion a tick for 32 ticks, two food points.
-const SHIELD_HUNGER: (i32, i32) = (32, 49);
+/// Exhaustion as the shield rises: two food points (saturation first).
+const SHIELD_EXHAUSTION: f32 = 8.0;
 /// Entity ids under the shield, and until which tick.
 static SHIELDED: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
 /// Of those, the ones whose heart can pay for a strike now.
@@ -397,6 +397,14 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let uuid = p.uuid();
         let entity = p.entity();
         let id = entity.id() as i32;
+        let owed = spells::take_owed_food(uuid);
+        if owed > 0.0
+            && let Some(food) = p.food(host)
+        {
+            let (level, saturation) = spells::after_meal(food.level, food.saturation, owed);
+            let _ = p.set_saturation(host, saturation);
+            let _ = p.set_food_level(host, level);
+        }
         let form = form_of(host, p);
         let mut stats = stats_of(uuid);
         stats.speed *= form.speed();
@@ -467,11 +475,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     f.heart.spend(cost, &stats);
                 }
                 SHIELDED.lock().ok().map(|mut s| s.insert(id, tick + SHIELD_TICKS));
-                if let Some(living) = host.living(entity)
-                    && let Some(key) = host.effect_key("minecraft:hunger")
-                {
-                    living.add_effect(host, &mod_api::ActiveEffect::new(key, SHIELD_HUNGER.0, SHIELD_HUNGER.1, false, true, true));
-                }
+                let _ = p.add_exhaustion(host, SHIELD_EXHAUSTION);
                 wolf::raise(host, uuid);
                 let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds. Raise it to block"));
             } else {
