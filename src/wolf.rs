@@ -11,6 +11,8 @@ use mod_api::{Compound, Hand, HostTransaction, Identifier, ItemPlace, ItemResour
 
 const MARK: &str = "gensokyo_flight_wolf_shield";
 const SHIELD: &str = "minecraft:shield";
+/// How it looks: the vanilla shield's shape, in quartz (`assets/gensokyo_flight_native/items`).
+const LOOK: &str = "gensokyo_flight_native:wolf_shield";
 /// The player's main inventory: hotbar and the three rows.
 const SLOTS: i32 = 36;
 
@@ -33,6 +35,7 @@ fn shield_stack(host: &dyn ServerHost) -> Option<ItemStack> {
     let mut patch = Compound::new();
     patch.insert("minecraft:item_name".into(), text("Wolf Shield", "#D8D8E8"));
     patch.insert("minecraft:custom_data".into(), Tag::Compound(data));
+    patch.insert("minecraft:item_model".into(), Tag::String(LOOK.into()));
     patch.insert("minecraft:unbreakable".into(), Tag::Compound(Compound::new()));
     stack.apply_components(&patch).ok()?;
     Some(stack)
