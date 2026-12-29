@@ -50,11 +50,11 @@ pub const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
 /// On each player flying under their heart now: Kappa Tech and Alice Dolls make the FE and
 /// Puppeteer specials half again as strong.
 pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
-/// On a rabbit who turned her charged leap off (Lunatic's Charged Leap spell).
 /// On Daiyousei in her Fairy Mist with an awake heart (Lunatic's spell): she flies anywhere, a
-/// quarter faster and for no PE, until it lifts.
+/// quarter faster, until it lifts; for no PE in Gensokyo, at the usual cost elsewhere.
 const MIST_TAG: &str = "gensokyo_flight.mist";
 const MIST_SPEED: f32 = 1.25;
+/// On a rabbit who turned her charged leap off (Lunatic's Charged Leap spell).
 const LEAP_OFF_TAG: &str = "gensokyo_flight.leap_off";
 
 impl Special {
@@ -430,6 +430,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let form = form_of(host, p);
         let mut stats = stats_of(uuid);
         let mist = in_mist(host, p);
+        let mist_free = mist && p.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
         stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
         let creative = is_creative(host, p);
         let endless = creative || s.free.contains(&uuid);
@@ -607,7 +608,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             if !endless {
                 let pe = if moved { FLY_PE } else { FLY_PE / 2.0 } / 20.0;
                 let food = p.food(host);
-                if (!mist && !f.heart.spend(pe, &stats))
+                if (!mist_free && !f.heart.spend(pe, &stats))
                     || !f.heart.usable()
                     || food.as_ref().is_some_and(|f| f.level <= 0)
                 {
