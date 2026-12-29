@@ -51,6 +51,10 @@ pub const AWAKE_TAG: &str = "gensokyo_flight.heart_awake";
 /// Puppeteer specials half again as strong.
 pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
 /// On a rabbit who turned her charged leap off (Lunatic's Charged Leap spell).
+/// On Daiyousei in her Fairy Mist with an awake heart (Lunatic's spell): she flies anywhere, a
+/// quarter faster and for no PE, until it lifts.
+const MIST_TAG: &str = "gensokyo_flight.mist";
+const MIST_SPEED: f32 = 1.25;
 const LEAP_OFF_TAG: &str = "gensokyo_flight.leap_off";
 
 impl Special {
@@ -350,6 +354,10 @@ fn is_creative(host: &dyn ServerHost, p: PlayerRef) -> bool {
     matches!(p.game_mode(host), Some(GameMode::Creative))
 }
 
+fn in_mist(host: &dyn ServerHost, p: PlayerRef) -> bool {
+    p.entity().tags(host).unwrap_or_default().iter().any(|t| t == MIST_TAG)
+}
+
 /// Into the air, or back down.
 fn set_flying(host: &mut dyn ServerHost, p: PlayerRef, on: bool, stats: &Stats) {
     let Some(mut a) = p.abilities(host) else {
@@ -421,11 +429,12 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let form = form_of(host, p);
         let mut stats = stats_of(uuid);
-        stats.speed *= form.speed();
+        let mist = in_mist(host, p);
+        stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
         let creative = is_creative(host, p);
         let endless = creative || s.free.contains(&uuid);
         let wide = s.overworld.contains(&uuid);
-        let here = p.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
+        let here = mist || p.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
         let at = entity.position(host);
         let mut f = match s.fliers.get(&uuid) {
             Some(f) => *f,
@@ -598,7 +607,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             if !endless {
                 let pe = if moved { FLY_PE } else { FLY_PE / 2.0 } / 20.0;
                 let food = p.food(host);
-                if !f.heart.spend(pe, &stats)
+                if (!mist && !f.heart.spend(pe, &stats))
                     || !f.heart.usable()
                     || food.as_ref().is_some_and(|f| f.level <= 0)
                 {
@@ -741,12 +750,13 @@ fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool)
     let uuid = player.uuid();
     let form = form_of(host, player);
     let mut stats = stats_of(uuid);
-    stats.speed *= form.speed();
+    let mist = in_mist(host, player);
+    stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
     let creative = is_creative(host, player);
     let Ok(mut s) = SERVER.lock() else { return };
     let endless = creative || s.free.contains(&uuid);
     let wide = s.overworld.contains(&uuid);
-    let here = player.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
+    let here = mist || player.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
     let mut f = s.fliers.get(&uuid).copied().unwrap_or_default();
     if toggle && here {
         if f.on {
