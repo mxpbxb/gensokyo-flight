@@ -233,7 +233,7 @@ pub const ROSTER: [(&str, f32, Kind, f32, Special); 47] = [
     ("lunatic:daiyousei", 1.05, Fairy, 14.0, Special::None),
     ("lunatic:cirno", 1.05, Fairy, 12.0, Special::None),
     ("lunatic:hong_meiling", 0.90, Capacity, 30.0, Redline),
-    ("lunatic:koakuma", 1.00, Balanced, 18.0, Vexp),
+    ("lunatic:koakuma", 1.10, Balanced, 18.0, Vexp),
     ("lunatic:patchouli_knowledge", 0.80, SuperHeavy, 60.0, Range),
     ("lunatic:izayoi_sakuya", 1.15, Swift, 20.0, Special::None),
     ("lunatic:remilia_scarlet", 1.15, Steady, 28.0, Special::None),
