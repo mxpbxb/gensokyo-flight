@@ -113,7 +113,7 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Lunatic's character weapons and Reisen's gun: each hit with one held spends a little PE for a
 /// little more damage, in heart flight or out, until the heart runs dry and has to refill.
-const PE_ITEMS: [&str; 10] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire", "thkaguyamod:nue_trident", "thkaguyamod:throwing_knives", "thkaguyamod:murasa_anchor", "thkaguyamod:yuyuko_fan"];
+const PE_ITEMS: [&str; 11] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire", "thkaguyamod:nue_trident", "thkaguyamod:throwing_knives", "thkaguyamod:murasa_anchor", "thkaguyamod:yuyuko_fan", "kappa_tech:upgraded_kappa_wrench"];
 const PE_ITEM_BONUS: f32 = 0.05;
 const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
