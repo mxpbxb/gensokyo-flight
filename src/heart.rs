@@ -127,9 +127,27 @@ impl Heart {
     }
 }
 
+/// Meiling's breathing: what the heart gains in a tick of it, over what it gains anyway.
+pub const BREATH: f32 = 2.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn breathing_fills_a_heart_three_times_as_fast() {
+        let s = stats(Some("lunatic:hong_meiling"));
+        let (mut a, mut b) = (awake(&s), awake(&s));
+        a.spend(20.0, &s);
+        b.spend(20.0, &s);
+        for h in [&mut a, &mut b] {
+            h.tick(30.0, &s);
+            h.pe = 5.0;
+        }
+        a.tick(1.0, &s);
+        b.tick(1.0 + BREATH, &s);
+        assert!(((b.pe - 5.0) / (a.pe - 5.0) - 3.0).abs() < 0.01);
+    }
     use crate::roster::stats;
 
     fn awake(s: &Stats) -> Heart {

@@ -5,6 +5,7 @@
 mod ban;
 mod boost;
 mod spare;
+mod vexp_rest;
 mod wolf;
 pub mod spells;
 pub mod characters;
@@ -55,6 +56,8 @@ pub const HEART_ON_TAG: &str = "gensokyo_flight.heart_on";
 const MIST_TAG: &str = "gensokyo_flight.mist";
 const MIST_SPEED: f32 = 1.25;
 /// On a rabbit who turned her charged leap off (Lunatic's Charged Leap spell).
+/// On a player whom something pulls along (Touhou Items' anchor): their flight keeps its hands off.
+const HAULED_TAG: &str = "gensokyo_flight.hauled";
 const LEAP_OFF_TAG: &str = "gensokyo_flight.leap_off";
 
 impl Special {
@@ -67,6 +70,7 @@ impl Special {
 
 const STATE: &str = "gensokyo_flight_native:state";
 const KEYS: &str = "gensokyo_flight_native:keys";
+const BREATHE: &str = "gensokyo_flight_native:breathe";
 
 #[derive(Default)]
 struct Mod;
@@ -79,6 +83,8 @@ struct Flier {
     last: Option<[f64; 3]>,
     armor: f64,
     sent: u64,
+    /// Meiling holding her use key, both hands empty.
+    breathing: bool,
 }
 
 #[derive(Default)]
@@ -102,11 +108,12 @@ static GROUNDLESS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::defaul
 static FOCUSED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 static SPECIALS: LazyLock<Mutex<HashMap<i32, Special>>> = LazyLock::new(Default::default);
 static TICKS: AtomicU64 = AtomicU64::new(0);
-/// Entity ids: how much harder each player's danmaku strikes, from their heart.
+/// Entity ids: how much harder each player's danmaku strikes, from their heart, once it is awake:
+/// the fuller it is the more, flying or not.
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 /// Lunatic's character weapons and Reisen's gun: each hit with one held spends a little PE for a
 /// little more damage, in heart flight or out, until the heart runs dry and has to refill.
-const PE_ITEMS: [&str; 6] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire"];
+const PE_ITEMS: [&str; 10] = ["lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "thkaguyamod:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire", "thkaguyamod:nue_trident", "thkaguyamod:throwing_knives", "thkaguyamod:murasa_anchor", "thkaguyamod:yuyuko_fan"];
 const PE_ITEM_BONUS: f32 = 0.05;
 const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
@@ -117,6 +124,14 @@ static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 /// the charge stays until the next hit; it builds only while held, as the doll's off-hand fire.
 const CHARGE_TICKS: u32 = 40;
 const CHARGE_BONUS: f32 = 0.5;
+/// Junko charges danmaku this much further.
+const JUNKO: &str = "lunatic:junko";
+const MEILING: &str = "lunatic:hong_meiling";
+const JUNKO_CHARGE: f32 = 0.15;
+/// A VEXP heart charges further, but on Virtual Experience, or experience: [`VEXP_CHARGE_STEP`]
+/// ticks of it at a time. With neither it charges nothing.
+const VEXP_CHARGE: f32 = 0.25;
+const VEXP_CHARGE_STEP: u32 = 10;
 /// A held use key repeats its click every few ticks: a gap longer than this is a let-go.
 const HOLD_GAP: u64 = 6;
 /// Per player: the tick of their last use click with one of those weapons.
@@ -154,8 +169,13 @@ fn never_blocked(damage_type: &str) -> bool {
 static CHARGES: LazyLock<Mutex<HashMap<i32, u32>>> = LazyLock::new(Default::default);
 static CHARGED: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
 
-fn charge_share(ticks: u32) -> f32 {
-    CHARGE_BONUS * ticks.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32
+/// How much further than the rest `character`, with a heart of `special`, charges.
+fn charge_more(character: Option<&str>, special: Special) -> f32 {
+    (if character == Some(JUNKO) { JUNKO_CHARGE } else { 0.0 }) + if special == Special::Vexp { VEXP_CHARGE } else { 0.0 }
+}
+
+fn charge_share(ticks: u32, more: f32) -> f32 {
+    (CHARGE_BONUS + more) * ticks.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32
 }
 
 /// Whether `stack`, item `id`, is one of those weapons: Eirin's Longbow is a vanilla bow, marked.
@@ -470,6 +490,21 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         // is left as survival keeps it.
         if !endless {
             f.heart.tick(0.05, &stats);
+            if f.breathing {
+                if breathes(host, p) && !f.on && f.heart.awake && f.heart.pe < stats.max {
+                    f.heart.tick(0.05 * heart::BREATH, &stats);
+                    if tick % 5 == 0
+                        && let (Some(l), Some(key)) = (host.living(entity), host.effect_key("minecraft:slowness"))
+                    {
+                        l.add_effect(host, &mod_api::ActiveEffect::new(key, 10, 1, false, false, true));
+                    }
+                    if tick % 40 == 0 {
+                        let _ = p.action_bar(host, Text::literal("You steady your breathing"));
+                    }
+                } else if !breathes(host, p) {
+                    f.breathing = false;
+                }
+            }
             if tick % 10 == 0 {
                 if on_charger(host, p, at) && f.heart.pay_toll() {
                     let owed = TOLLS.get_existing(host, Holder::Player(uuid)).ok().flatten().unwrap_or(0);
@@ -569,11 +604,19 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             *c = if hits.contains(&id) {
                 0
             } else if clicked || using {
-                (*c + 1).min(CHARGE_TICKS)
+                let owes = stats.special == Special::Vexp && !endless && *c < CHARGE_TICKS && *c % VEXP_CHARGE_STEP == 0;
+                if owes && !spare::pay_step(host, p, f.on) {
+                    if tick % 20 == 0 {
+                        let _ = p.action_bar(host, Text::literal("Charging needs VEXP or experience"));
+                    }
+                    *c
+                } else {
+                    (*c + 1).min(CHARGE_TICKS)
+                }
             } else {
                 *c
             };
-            charged.insert(id, charge_share(*c));
+            charged.insert(id, charge_share(*c, charge_more(characters::of(uuid).as_deref(), stats.special)));
         } else {
             charges.remove(&id);
         }
@@ -642,7 +685,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let working = if f.on || stats.special.always() { stats.special } else { Special::None };
         specials.insert(id, working);
-        if f.on && (endless || f.heart.working()) {
+        // In heart flight or out: whoever's heart is awake.
+        if (f.on && endless) || f.heart.working() {
             heartfelt.insert(id, spare::danmaku_share(if endless { stats.max } else { f.heart.pe }, stats.max, stats.special == Special::Danmaku));
         }
         let perk = Perk::of(characters::of(uuid).as_deref());
@@ -669,6 +713,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 hidden: boost::granted(host, uuid),
                 bat: form == Form::Bat,
                 leap_off: entity.tags(host).unwrap_or_default().iter().any(|t| t == LEAP_OFF_TAG),
+                hauled: entity.tags(host).unwrap_or_default().iter().any(|t| t == HAULED_TAG),
                 flash: spells::flashing(uuid),
                 on: f.on,
                 focus: f.focus,
@@ -747,6 +792,26 @@ fn is_melee(damage_type: &str, direct: i32, causing: i32) -> bool {
 }
 
 /// From a client: Caps Lock pressed (toggle), and whether Shift is held.
+/// Whether she can breathe so: Meiling, with nothing in either hand.
+fn breathes(host: &dyn ServerHost, p: PlayerRef) -> bool {
+    characters::of(p.uuid()).as_deref() == Some(MEILING)
+        && host.living(p.entity()).is_some_and(|l| {
+            [mod_api::EquipmentSlot::MainHand, mod_api::EquipmentSlot::OffHand]
+                .into_iter()
+                .all(|s| l.equipment(host, s).is_none_or(|s| s.count() == 0))
+        })
+}
+
+/// She took hold of her use key, or let it go.
+fn breathe(host: &mut dyn ServerHost, p: PlayerRef, on: bool) {
+    let on = on && breathes(host, p);
+    if let Ok(mut s) = SERVER.lock()
+        && let Some(f) = s.fliers.get_mut(&p.uuid())
+    {
+        f.breathing = on;
+    }
+}
+
 fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool) {
     let uuid = player.uuid();
     let form = form_of(host, player);
@@ -792,6 +857,7 @@ struct ClientState {
     bat: bool,
     /// A rabbit with her charged leap turned off.
     leap_off: bool,
+    hauled: bool,
     /// A spell just paid PE: the heart shows a moment wherever they are.
     flash: bool,
     on: bool,
@@ -835,7 +901,7 @@ fn encode(s: &ClientState) -> Vec<u8> {
     ];
     b.extend_from_slice(&s.pe.to_le_bytes());
     b.extend_from_slice(&s.max.to_le_bytes());
-    b.push(s.perk.code() | if s.leap_off { 0x80 } else { 0 });
+    b.push(s.perk.code() | if s.leap_off { 0x80 } else { 0 } | if s.hauled { 0x40 } else { 0 });
     b
 }
 
@@ -858,8 +924,9 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         speed: f32::from(b[3]) / 100.0,
         pe: f32::from_le_bytes(b[4..8].try_into().ok()?),
         max: f32::from_le_bytes(b[8..12].try_into().ok()?),
-        perk: Perk::from_code(b.get(12).copied().unwrap_or(0) & 0x7f),
+        perk: Perk::from_code(b.get(12).copied().unwrap_or(0) & 0x3f),
         leap_off: b.get(12).is_some_and(|p| p & 0x80 != 0),
+        hauled: b.get(12).is_some_and(|p| p & 0x40 != 0),
     })
 }
 
@@ -882,6 +949,9 @@ struct Client {
     charge: u8,
     holding: bool,
     leap: Option<f32>,
+    /// Meiling's use key held, and what the server was last told of it.
+    use_held: bool,
+    breathing: bool,
 }
 
 static CLIENT: LazyLock<Mutex<Client>> = LazyLock::new(Default::default);
@@ -890,7 +960,7 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
     let Ok(mut c) = CLIENT.lock() else { return };
     if c.state.perk.rabbit() && !c.state.on && !c.state.leap_off {
         let grounded = boost::grounded(host);
-        if e.jump && grounded && (e.sneak || c.holding) {
+        if e.jump && grounded {
             c.charge = (c.charge + 1).min(LEAP_MAX);
             c.holding = true;
             e.jump = false;
@@ -941,6 +1011,13 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
         c.climb = None;
         return;
     }
+    if c.state.hauled {
+        // The pull alone moves them; sneak goes to the server as it is, to let go.
+        e.forward = 0.0;
+        e.strafe = 0.0;
+        c.climb = None;
+        return;
+    }
     let focus = e.sneak;
     e.sneak = false;
     let pitch = host
@@ -967,6 +1044,20 @@ fn send_keys(host: &mut dyn ClientHost, toggle: bool, focus: bool) {
 
 fn client_tick(host: &mut dyn ClientHost) {
     let own = host.local_player().map(|p| p.entity().id() as i32);
+    let screen = host.observed_screen_id().is_some();
+    let breath = CLIENT.lock().ok().and_then(|mut c| {
+        if screen {
+            c.use_held = false;
+        }
+        let on = c.use_held && c.state.perk == Perk::Meiling;
+        (on != c.breathing).then(|| {
+            c.breathing = on;
+            on
+        })
+    });
+    if let Some(on) = breath {
+        let _ = host.send_payload_to_server(&PayloadId(BREATHE.into()), PayloadBytes(vec![u8::from(on)]));
+    }
     let leap = CLIENT.lock().ok().and_then(|mut c| c.leap.take());
     if let Some(v) = leap {
         let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
@@ -1087,6 +1178,11 @@ impl mod_api::IPayloadHandler for Packet {
             if context.client_host().is_ok() {
                 boost::receive(&bytes.0);
             }
+        } else if self.0 == BREATHE {
+            let on = bytes.0.first().is_some_and(|b| *b != 0);
+            if let (Ok(player), Ok(host)) = (context.player(), context.server_host()) {
+                breathe(host, player, on);
+            }
         } else if self.0 == KEYS {
             let toggle = bytes.0.first().is_some_and(|b| *b != 0);
             let focus = bytes.0.get(1).is_some_and(|b| *b != 0);
@@ -1115,6 +1211,9 @@ impl mod_api::Hooks for Mod {
             .play_to_server(PayloadId(KEYS.into()), Arc::new(Packet(KEYS)));
         payloads
             .optional()
+            .play_to_server(PayloadId(BREATHE.into()), Arc::new(Packet(BREATHE)));
+        payloads
+            .optional()
             .play_to_client(PayloadId(boost::STATE.into()), Some(Arc::new(Packet(boost::STATE))));
         payloads
             .optional()
@@ -1134,6 +1233,12 @@ impl mod_api::Hooks for Mod {
     }
 
     fn mouse_button_pre(&self, host: &mut dyn ClientHost, event: &mut mod_api::MouseButtonPreEvent) -> mod_api::Flow {
+        // The right button, as the use key is unless it was bound elsewhere.
+        if event.button == 1
+            && let Ok(mut c) = CLIENT.lock()
+        {
+            c.use_held = event.pressed && host.observed_screen_id().is_none();
+        }
         if boost::alt_click(host, event.button, event.pressed, event.modifiers) {
             return mod_api::Flow::Cancel;
         }
@@ -1348,9 +1453,10 @@ mod tests {
 
     #[test]
     fn weapon_charge_fills_over_two_seconds() {
-        assert_eq!(charge_share(0), 0.0);
-        assert_eq!(charge_share(20), 0.25);
-        assert_eq!(charge_share(400), 0.5);
+        assert_eq!(charge_share(0, 0.0), 0.0);
+        assert_eq!(charge_share(20, 0.0), 0.25);
+        assert_eq!(charge_share(400, 0.0), 0.5);
+        assert_eq!(charge_share(400, JUNKO_CHARGE), 0.65);
     }
 
     #[test]
@@ -1368,6 +1474,7 @@ mod tests {
             hidden: false,
             bat: true,
             leap_off: true,
+            hauled: true,
             flash: true,
             on: true,
             focus: false,

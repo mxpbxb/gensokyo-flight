@@ -169,6 +169,7 @@ pub enum Perk {
     Mokou,
     Momiji,
     Shion,
+    Meiling,
 }
 
 impl Perk {
@@ -180,6 +181,7 @@ impl Perk {
             Some("lunatic:fujiwara_no_mokou") => Perk::Mokou,
             Some("lunatic:inubashiri_momiji") => Perk::Momiji,
             Some("lunatic:yorigami_shion") => Perk::Shion,
+            Some("lunatic:hong_meiling") => Perk::Meiling,
             _ => Perk::None,
         }
     }
@@ -200,6 +202,7 @@ impl Perk {
             4 => Perk::Mokou,
             5 => Perk::Momiji,
             6 => Perk::Shion,
+            7 => Perk::Meiling,
             _ => Perk::None,
         }
     }

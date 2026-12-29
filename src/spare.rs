@@ -52,6 +52,34 @@ pub fn vexp(host: &mut dyn ServerHost, player: u128) -> i32 {
     VEXP.get_existing(host, Holder::Player(player)).ok().flatten().unwrap_or(0)
 }
 
+/// A step of a VEXP heart's charging: a tenth of a VEXP level, within the shared rest, or half that
+/// in experience. False when the player has neither.
+pub fn pay_step(host: &mut dyn ServerHost, p: PlayerRef, flying: bool) -> bool {
+    let holder = Holder::Player(p.uuid());
+    let have = vexp(host, p.uuid());
+    // A VEXP heart in heart flight is spared the rest, as everywhere.
+    if have >= 1 && (flying || crate::vexp_rest::may_spend(host, p.uuid(), 1)) && VEXP.set(host, holder, have - 1).is_ok() {
+        return true;
+    }
+    let Some(xp) = p.experience(host) else { return false };
+    let need = p.xp_needed_for_next_level(host).unwrap_or(7).max(1) as f32;
+    let (have, cost) = (xp.progress * need, step_points(need));
+    if have >= cost {
+        p.set_experience_points(host, (have - cost).round() as i32)
+    } else if xp.level > 0 {
+        let below = p.set_experience_levels(host, xp.level - 1);
+        let need = p.xp_needed_for_next_level(host).unwrap_or(7).max(1) as f32;
+        below && p.set_experience_points(host, (need + have - cost).max(0.0) as i32)
+    } else {
+        false
+    }
+}
+
+/// A twentieth of a level that takes `need` points, a point at least.
+fn step_points(need: f32) -> f32 {
+    (need * 0.05).ceil().max(1.0)
+}
+
 /// The share danmaku strikes harder for a heart this full: far more for a Danmaku heart.
 pub fn danmaku_share(pe: f32, max: f32, danmaku_heart: bool) -> f32 {
     let full = if danmaku_heart { DANMAKU_HEART_FULL } else { DANMAKU_FULL };
@@ -161,6 +189,11 @@ mod tests {
         assert_eq!(t, 3);
         assert!(kept.abs() < 1e-3);
         assert_eq!(split(1.0, 10_000.0, false), (1.0, 0, 0.0));
+    }
+
+    #[test]
+    fn a_step_costs_a_twentieth_of_a_level() {
+        assert_eq!((step_points(7.0), step_points(100.0)), (1.0, 5.0));
     }
 
     #[test]
