@@ -154,12 +154,21 @@ fn charge_share(ticks: u32) -> f32 {
     CHARGE_BONUS * ticks.min(CHARGE_TICKS) as f32 / CHARGE_TICKS as f32
 }
 
+/// Whether `stack`, item `id`, is one of those weapons: Eirin's Longbow is a vanilla bow, marked.
+fn pe_item(stack: &mod_api::ItemStack, id: &str) -> bool {
+    PE_ITEMS.contains(&id)
+        || id == "minecraft:bow"
+            && stack.components().is_some_and(|c| {
+                matches!(c.as_nbt().get(&"minecraft:custom_data".into()), Some(mod_api::Tag::Compound(d)) if d.get(&"lunatic_longbow".into()).is_some())
+            })
+}
+
 fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
     let Some(living) = host.living(entity) else { return false };
     [mod_api::EquipmentSlot::MainHand, mod_api::EquipmentSlot::OffHand].into_iter().any(|slot| {
         living
             .equipment(host, slot)
-            .is_some_and(|s| PE_ITEMS.contains(&s.item().id(host).as_str()))
+            .is_some_and(|s| pe_item(&s, &s.item().id(host)))
     })
 }
 const LEAP_MIN: u8 = 4;
@@ -544,7 +553,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     Some(mod_api::Hand::Off) => mod_api::EquipmentSlot::OffHand,
                     None => return false,
                 };
-                l.equipment(host, slot).is_some_and(|s| PE_ITEMS.contains(&s.item().id(host).as_str()))
+                l.equipment(host, slot).is_some_and(|s| pe_item(&s, &s.item().id(host)))
             });
             let c = charges.entry(id).or_insert(0);
             *c = if hits.contains(&id) {
@@ -1145,7 +1154,7 @@ impl mod_api::Hooks for Mod {
     #[listener(priority = 1000)]
     fn right_click_item(&self, host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> Flow {
         if let mod_api::HostSide::Server(h) = &host
-            && PE_ITEMS.contains(&event.click.stack.item().id(*h).as_str())
+            && pe_item(&event.click.stack, &event.click.stack.item().id(*h))
             && let Ok(mut u) = USE_CLICKS.lock()
         {
             if u.len() > 256 {
