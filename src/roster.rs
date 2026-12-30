@@ -99,7 +99,7 @@ pub enum Special {
     Danmaku,
     /// Kappa Tech's FE costs less.
     Fe,
-    /// More VEXP.
+    /// VEXP goes further in heart flight, and a broom is faster.
     Vexp,
     /// Alice's own: her dolls' PE and FE last longer.
     Puppeteer,

@@ -1,5 +1,5 @@
 //! A full heart's spare PE, everywhere: what it keeps filling goes into the FE of what the player
-//! holds, or else into Kappa Tech's Virtual Experience. A heart with the VEXP special makes a
+//! holds. (Virtual Experience is made by Kappa Tech's converter alone.) A heart with the VEXP special makes a
 //! broom 10% faster while the rider has VEXP.
 
 use std::collections::HashMap;
@@ -12,14 +12,10 @@ use mod_api::{
 
 /// FE one PE is worth in a held item.
 pub const FE_PER_PE: f32 = 400.0;
-/// Tenths of a VEXP level one PE is worth.
-pub const VEXP_PER_PE: f32 = 1.0;
 /// Danmaku and spell cards strike up to this much harder, with a full heart.
 pub const DANMAKU_FULL: f32 = 0.2;
 /// A Danmaku heart's charge: up to this much harder, full.
 pub const DANMAKU_HEART_FULL: f32 = 0.5;
-/// A VEXP heart in heart flight makes this much more VEXP from spare PE.
-pub const VEXP_FLYING: f32 = 1.5;
 /// A VEXP heart's broom, faster by this share.
 pub const BROOM: f64 = 0.1;
 const BROOM_ID: &str = "gensokyo_flight_native:vexp_broom";
@@ -47,7 +43,6 @@ fn decode(data: &Compound) -> Result<u32, AttachmentError> {
     }
 }
 
-static SPARE: LazyLock<Mutex<HashMap<u128, f32>>> = LazyLock::new(Default::default);
 static BROOMS: LazyLock<Mutex<HashMap<u128, u32>>> = LazyLock::new(Default::default);
 
 pub fn vexp(host: &mut dyn ServerHost, player: u128) -> i32 {
@@ -93,36 +88,17 @@ pub fn danmaku_share(pe: f32, max: f32, danmaku_heart: bool) -> f32 {
     if max <= 0.0 { 0.0 } else { full * (pe / max).clamp(0.0, 1.0) }
 }
 
-/// Where `spare` PE goes: FE first, as much as `room` FE takes, then whole PE to VEXP.
-/// (PE to FE, tenths of VEXP, PE kept.)
-pub fn split(spare: f32, room: f32, vexp_flying: bool) -> (f32, i32, f32) {
-    let to_fe = (room / FE_PER_PE).min(spare).max(0.0);
-    let left = spare - to_fe;
-    let per = if vexp_flying { VEXP_PER_PE * VEXP_FLYING } else { VEXP_PER_PE };
-    let tenths = (left * per + 1.0e-4).floor();
-    (to_fe, tenths as i32, (left - tenths / per).max(0.0))
+/// The FE a second of filling at `rate` PE is worth.
+fn spare_fe(rate: f32) -> u32 {
+    (rate.max(0.0) * FE_PER_PE) as u32
 }
 
-/// One second of a heart: `full`, filling at `rate` PE a second.
-pub fn second(host: &mut dyn ServerHost, player: u128, full: bool, rate: f32, vexp_flying: bool) {
-    let Ok(mut s) = SPARE.lock() else { return };
-    if !full {
-        s.remove(&player);
-        return;
-    }
-    let spare = s.get(&player).copied().unwrap_or(0.0) + rate;
-    drop(s);
-    let fe = (spare * FE_PER_PE) as u32;
-    let put = charge_hands(host, player, fe) as f32;
-    let (_, tenths, kept) = split(spare, put, vexp_flying);
-    if tenths > 0 {
-        let have = vexp(host, player);
-        let _ = VEXP.set(host, Holder::Player(player), have.saturating_add(tenths).max(0) as u32);
-    }
-    SPARE.lock().ok().map(|mut s| s.insert(player, kept));
+/// One second of a full heart, still filling at `rate` PE a second: into what the player holds.
+pub fn second(host: &mut dyn ServerHost, player: u128, rate: f32) {
+    charge_hands(host, player, spare_fe(rate));
 }
 
-fn charge_hands(host: &mut dyn ServerHost, player: u128, fe: u32) -> u32 {
+fn charge_hands(host: &mut dyn ServerHost, player: u128, fe: u32) {
     let mut left = fe;
     for hand in [Hand::Main, Hand::Off] {
         if left == 0 {
@@ -153,7 +129,6 @@ fn charge_hands(host: &mut dyn ServerHost, player: u128, fe: u32) -> u32 {
             .unwrap_or(0);
         left -= put.min(left);
     }
-    fe - left
 }
 
 /// A VEXP heart riding a broom with VEXP to spend: the broom 10% faster.
@@ -189,13 +164,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fe_first_then_vexp() {
-        assert_eq!(split(3.0, 400.0, false), (1.0, 2, 0.0));
-        assert_eq!(split(2.5, 0.0, false), (0.0, 2, 0.5));
-        let (_, t, kept) = split(2.0, 0.0, true);
-        assert_eq!(t, 3);
-        assert!(kept.abs() < 1e-3);
-        assert_eq!(split(1.0, 10_000.0, false), (1.0, 0, 0.0));
+    fn a_full_heart_is_worth_fe() {
+        assert_eq!((spare_fe(1.0), spare_fe(0.5), spare_fe(-1.0)), (400, 200, 0));
     }
 
     #[test]
