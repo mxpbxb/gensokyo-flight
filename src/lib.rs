@@ -577,10 +577,6 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         if tick % 20 == 0 {
             let _ = KEPT.set(host, Holder::Player(uuid), (f.heart.pe, f.heart.awake));
             let _ = SHOWN.set(host, Holder::Player(uuid), (f.heart.shown().floor() as i32, stats.max.round() as i32));
-            let full = f.heart.awake && f.heart.pe >= stats.max - 0.001;
-            if full {
-                spare::second(host, uuid, stats.rate());
-            }
             spare::broom(host, p, f.on && stats.special == Special::Vexp);
         }
         let asked = entity.tags(host).unwrap_or_default().iter().any(|t| t == SHIELD_ASK_TAG);

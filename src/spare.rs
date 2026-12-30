@@ -1,17 +1,15 @@
-//! A full heart's spare PE, everywhere: what it keeps filling goes into the FE of what the player
-//! holds. (Virtual Experience is made by Kappa Tech's converter alone.) A heart with the VEXP special makes a
-//! broom 10% faster while the rider has VEXP.
+//! What a heart does besides flying: danmaku strikes harder from a fuller one, its steps are paid in
+//! Kappa Tech's Virtual Experience or experience, and one with the VEXP special makes a broom 10%
+//! faster while the rider has VEXP. A full heart makes nothing: neither VEXP nor FE.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentType, AttributeModifier, AttributeOperation, Compound, Hand, Holder,
-    HostTransaction, ItemPlace, ItemResource, ModifierLifetime, PlayerRef, ServerHost, Tag,
+    AttachmentCodec, AttachmentError, AttachmentType, AttributeModifier, AttributeOperation, Compound, Holder,
+    ModifierLifetime, PlayerRef, ServerHost, Tag,
 };
 
-/// FE one PE is worth in a held item.
-pub const FE_PER_PE: f32 = 400.0;
 /// Danmaku and spell cards strike up to this much harder, with a full heart.
 pub const DANMAKU_FULL: f32 = 0.2;
 /// A Danmaku heart's charge: up to this much harder, full.
@@ -88,49 +86,6 @@ pub fn danmaku_share(pe: f32, max: f32, danmaku_heart: bool) -> f32 {
     if max <= 0.0 { 0.0 } else { full * (pe / max).clamp(0.0, 1.0) }
 }
 
-/// The FE a second of filling at `rate` PE is worth.
-fn spare_fe(rate: f32) -> u32 {
-    (rate.max(0.0) * FE_PER_PE) as u32
-}
-
-/// One second of a full heart, still filling at `rate` PE a second: into what the player holds.
-pub fn second(host: &mut dyn ServerHost, player: u128, rate: f32) {
-    charge_hands(host, player, spare_fe(rate));
-}
-
-fn charge_hands(host: &mut dyn ServerHost, player: u128, fe: u32) {
-    let mut left = fe;
-    for hand in [Hand::Main, Hand::Off] {
-        if left == 0 {
-            break;
-        }
-        let place = ItemPlace::PlayerHand { player, hand };
-        let Some(stack) = place.stack(host) else { continue };
-        if stack.count() != 1 {
-            continue;
-        }
-        let put = host
-            .transaction(|host, tx| {
-                let scratch = host.scratch_stack(tx, stack.clone()).ok().flatten().ok_or(())?;
-                let energy = scratch.capability(host, &mod_api::ITEM_ENERGY).ok_or(())?;
-                let put = energy.insert(host, tx, left);
-                drop(energy);
-                if put == 0 {
-                    return Err(());
-                }
-                let charged = host.scratch_take(tx, &scratch).ok_or(())?;
-                if place.extract(host, tx, &ItemResource::of(&stack), 1) != 1
-                    || place.insert(host, tx, &ItemResource::of(&charged), 1) != 1
-                {
-                    return Err(());
-                }
-                Ok::<_, ()>(put)
-            })
-            .unwrap_or(0);
-        left -= put.min(left);
-    }
-}
-
 /// A VEXP heart riding a broom with VEXP to spend: the broom 10% faster.
 pub fn broom(host: &mut dyn ServerHost, p: PlayerRef, vexp_heart: bool) {
     let uuid = p.uuid();
@@ -162,11 +117,6 @@ pub fn broom(host: &mut dyn ServerHost, p: PlayerRef, vexp_heart: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_full_heart_is_worth_fe() {
-        assert_eq!((spare_fe(1.0), spare_fe(0.5), spare_fe(-1.0)), (400, 200, 0));
-    }
 
     #[test]
     fn a_step_costs_a_twentieth_of_a_level() {
