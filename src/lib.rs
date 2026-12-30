@@ -138,9 +138,9 @@ const HOLD_GAP: u64 = 6;
 static USE_CLICKS: LazyLock<Mutex<HashMap<u128, u64>>> = LazyLock::new(Default::default);
 /// Momiji's Wolf Shield (Lunatic's spell asks for it with [`SHIELD_ASK_TAG`]): for
 /// [`SHIELD_TICKS`] it blocks all harm while raised, for half her heart's PE and some saturation.
-/// She can strike with it raised: while it is up the hits she lands cost experience (VEXP first) and
-/// saturation, and with neither to pay she can't strike. An awake heart lets her walk at full speed
-/// behind it, for a little PE a second. Sneak and strike rams with it ([`wolf::ram`]).
+/// She can strike with it raised. While it is up the hits she lands and the hits it blocks cost
+/// experience (VEXP first) and saturation; with neither to pay she can't strike, and it is no more
+/// than a common shield. An awake heart lets her walk at full speed behind it, for PE and food. Sneak and strike rams with it ([`wolf::ram`]).
 const SHIELD_ASK_TAG: &str = "gensokyo_flight.wolf_shield";
 /// On a player whose heart can pay a spell shot's PE now (Touhou Items reads it for Seiga's
 /// danmaku); a shot that used it asks for the PE with [`PE_SPEND_TAG`].
@@ -154,22 +154,30 @@ const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 const PE_MAX_TAG: &str = "gensokyo_flight.pe_max.";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
-/// What a tick's hits cost: tenths of VEXP (or twentieths of a level), and exhaustion.
-const SHIELD_HIT_STEPS: u32 = 2;
-const SHIELD_HIT_EXHAUSTION: f32 = 1.0;
+/// What a tick's hits cost, or a block: tenths of VEXP (or twentieths of a level), and exhaustion.
+const SHIELD_HIT_STEPS: u32 = 4;
+const SHIELD_HIT_EXHAUSTION: f32 = 2.0;
+/// One block is paid for this many ticks of harm, as a hit spares anyone from the next: fire and
+/// the like strike every tick.
+const SHIELD_BLOCK_GAP: u64 = 10;
 /// PE a second of walking behind the raised shield.
-const SHIELD_WALK_PE: f32 = 0.25;
+const SHIELD_WALK_PE: f32 = 0.5;
+/// Exhaustion a second of it, about a sprint's.
+const SHIELD_WALK_EXHAUSTION: f32 = 0.6;
 /// Exhaustion as the shield rises: two food points (saturation first).
 const SHIELD_EXHAUSTION: f32 = 8.0;
 /// Entity ids under the shield, and until which tick.
 static SHIELDED: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
-/// Of those, the ones who can pay for a strike now.
+/// Of those, the ones who can pay for a strike or a block now.
 static SHIELD_STRIKE: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 /// Shielded players raising their Wolf Shield this tick: only then does it block.
 static RAISED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 /// Those whose last hit could not be paid, until which tick they can't strike.
 static SHIELD_BROKE: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
 static SHIELD_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+/// Who blocked something since the last tick, and until which tick each has paid for blocking.
+static SHIELD_BLOCKS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+static BLOCKS_PAID: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
 
 fn never_blocked(damage_type: &str) -> bool {
     matches!(damage_type, "minecraft:out_of_world" | "minecraft:generic_kill")
@@ -471,6 +479,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let mut armed = HashSet::new();
     let mut strike = HashSet::new();
     let shield_hits: Vec<i32> = SHIELD_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
+    let shield_blocks: HashSet<i32> = SHIELD_BLOCKS.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
     let mut charged = HashMap::new();
     let mut charges = CHARGES.lock().map(|c| c.clone()).unwrap_or_default();
     let hits: Vec<i32> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
@@ -491,12 +500,19 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let form = form_of(host, p);
         let mut stats = stats_of(uuid);
+        if tick % 5 == 0 {
+            let has = p.experience(host).is_some_and(|x| x.level > 0) || spare::vexp(host, uuid) >= spells::GIANT_STEPS as i32;
+            spells::set_level(uuid, has);
+        }
         let mist = in_mist(host, p);
         let mist_free = mist && p.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
         stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
         let creative = costless(host, p);
         spells::set_free(uuid, creative);
         let endless = creative || s.free.contains(&uuid);
+        if spells::take_owed_level(uuid) && !endless {
+            let _ = (0..spells::GIANT_STEPS).all(|_| spare::pay_step(host, p, false));
+        }
         let wide = s.overworld.contains(&uuid);
         let here = mist || p.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
         let at = entity.position(host);
@@ -628,6 +644,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 SHIELDED.lock().ok().map(|mut s| s.remove(&id));
                 RAISED.lock().ok().map(|mut s| s.remove(&id));
                 SHIELD_BROKE.lock().ok().map(|mut s| s.remove(&id));
+                BLOCKS_PAID.lock().ok().map(|mut s| s.remove(&id));
                 wolf::set_strides(uuid, false);
                 wolf::lower(host, uuid);
                 let _ = p.action_bar(host, Text::literal("Wolf Shield down"));
@@ -635,12 +652,20 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 let raised = host.living(entity).and_then(|l| l.is_blocking(host)) == Some(true);
                 RAISED.lock().ok().map(|mut s| if raised { s.insert(id) } else { s.remove(&id) });
                 let strikes = shield_hits.iter().filter(|h| **h == id).count();
-                if strikes > 0 && !endless {
+                let blocked = shield_blocks.contains(&id)
+                    && BLOCKS_PAID.lock().is_ok_and(|mut b| {
+                        let owes = b.get(&id).is_none_or(|t| tick >= *t);
+                        if owes {
+                            b.insert(id, tick + SHIELD_BLOCK_GAP);
+                        }
+                        owes
+                    });
+                for _ in 0..if endless { 0 } else { u32::from(strikes > 0) + u32::from(blocked) } {
                     if (0..SHIELD_HIT_STEPS).all(|_| spare::pay_step(host, p, f.on && stats.special == Special::Vexp)) {
                         let _ = p.add_exhaustion(host, SHIELD_HIT_EXHAUSTION);
                     } else {
                         SHIELD_BROKE.lock().ok().map(|mut b| b.insert(id, tick + 20));
-                        let _ = p.action_bar(host, Text::literal("Striking behind the Wolf Shield needs VEXP or experience"));
+                        let _ = p.action_bar(host, Text::literal("The Wolf Shield needs VEXP or experience"));
                     }
                 }
                 let broke = SHIELD_BROKE.lock().is_ok_and(|b| b.get(&id).is_some_and(|t| tick < *t));
@@ -649,10 +674,11 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     strike.insert(id);
                 }
                 // Behind the raised shield an awake heart carries its weight, for PE as she walks.
-                let strides = endless || f.heart.usable();
+                let strides = endless || (f.heart.carries() && fed);
                 let walked = matches!((f.last, at), (Some(a), Some(b)) if (a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2) > 0.0009);
                 if strides && raised && walked && !endless && !f.on {
                     f.heart.spend(SHIELD_WALK_PE / 20.0, &stats);
+                    let _ = p.add_exhaustion(host, SHIELD_WALK_EXHAUSTION / 20.0);
                 }
                 shielding = 1 | u8::from(strides) << 1;
                 wolf::set_strides(uuid, strides);
@@ -786,7 +812,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 bat: form == Form::Bat,
                 leap_off: entity.tags(host).unwrap_or_default().iter().any(|t| t == LEAP_OFF_TAG),
                 hauled: entity.tags(host).unwrap_or_default().iter().any(|t| t == HAULED_TAG),
-                flash: spells::flashing(uuid),
+                flash: spells::flashing(uuid) || shielding != 0,
                 on: f.on,
                 focus: f.focus,
                 endless,
@@ -1462,7 +1488,9 @@ impl mod_api::Hooks for Mod {
         if SHIELDED.lock().is_ok_and(|s| s.contains_key(&event.entity))
             && RAISED.lock().is_ok_and(|s| s.contains(&event.entity))
             && !never_blocked(event.source.damage_type)
+            && SHIELD_STRIKE.lock().is_ok_and(|s| s.contains(&event.entity))
         {
+            SHIELD_BLOCKS.lock().ok().map(|mut b| b.insert(event.entity));
             return Flow::Cancel;
         }
         let causing = event.source.causing;
