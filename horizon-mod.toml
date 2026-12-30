@@ -65,4 +65,11 @@ selector = "play.using()"
 ordinal = 0
 require = 1
 helper = "src/mixins/wolf-stride-check.rs"
-bindings = [{ name = "using", ty = "Option<(usize, u32)>", value = "$value" }, { name = "player", ty = "Option<u128>", value = "host.hub.guest(conn).map(|g| g.uuid)" }]
+bindings = [{ name = "using", ty = "Option<(usize, u32)>", value = "$value" }]
+
+[[native.mixin]]
+id = "wolf-shield-replayed"
+kind = "HEAD"
+target = "horizon_client::game::prediction::Game::guest_replay"
+helper = "src/mixins/wolf-replayed.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }, { name = "conn", ty = "u32", value = "conn" }]
