@@ -172,25 +172,23 @@ static SNEAK: AtomicBool = AtomicBool::new(false);
 static ASK: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static REPLAYED: std::cell::Cell<Option<u128>> = const { std::cell::Cell::new(None) };
+    static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The player whose steps the server is about to walk again.
-pub fn replays(player: Option<u128>) {
-    REPLAYED.set(player);
+/// The player whose steps the server is about to walk again, and the slot of what they are using.
+pub fn replays(using: Option<(u128, usize)>) {
+    LIGHT.set(using.is_some_and(|(player, slot)| slot == OFFHAND && STRIDES.lock().is_ok_and(|s| s.contains(&player))));
+}
+
+/// Whether that is a Wolf Shield that weighs nothing: said once for each [`replays`].
+pub fn light() -> bool {
+    LIGHT.replace(false)
 }
 
 pub fn set_strides(player: u128, on: bool) {
     if let Ok(mut s) = STRIDES.lock() {
         if on { s.insert(player); } else { s.remove(&player); }
     }
-}
-
-/// What a player is using, as the server's movement check should see it: nothing, for a Wolf Shield
-/// that weighs nothing.
-pub fn weighs(using: Option<(usize, u32)>) -> Option<(usize, u32)> {
-    let player = REPLAYED.get();
-    using.filter(|(slot, _)| *slot != OFFHAND || !player.is_some_and(|p| STRIDES.lock().is_ok_and(|s| s.contains(&p))))
 }
 
 /// Client: whether the item in use in `slot` is the shield, weighing nothing.
@@ -327,11 +325,12 @@ mod tests {
     #[test]
     fn only_her_shield_weighs_nothing() {
         set_strides(77, true);
-        assert_eq!({ replays(Some(77)); weighs(Some((OFFHAND, 3))) }, None);
-        assert_eq!({ replays(Some(77)); weighs(Some((2, 3))) }, Some((2, 3)), "what she eats still slows her");
-        assert_eq!({ replays(Some(78)); weighs(Some((OFFHAND, 3))) }, Some((OFFHAND, 3)));
+        assert!({ replays(Some((77, OFFHAND))); light() });
+        assert!(!light(), "it is asked once");
+        assert!(!{ replays(Some((77, 2))); light() }, "what she eats still slows her");
+        assert!(!{ replays(Some((78, OFFHAND))); light() });
         set_strides(77, false);
-        assert_eq!({ replays(Some(77)); weighs(Some((OFFHAND, 3))) }, Some((OFFHAND, 3)));
+        assert!(!{ replays(Some((77, OFFHAND))); light() });
     }
 
     #[test]

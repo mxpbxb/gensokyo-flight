@@ -52,20 +52,13 @@ bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
 
 [[native.mixin]]
 id = "wolf-shield-stride"
-kind = "RETURN"
-target = "horizon_client::game::Game::sync_player_body"
-helper = "src/mixins/wolf-stride.rs"
-bindings = [{ name = "value", ty = "()", value = "$value" }, { name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
-
-[[native.mixin]]
-id = "wolf-shield-stride-check"
 kind = "MODIFY_EXPRESSION_VALUE"
-target = "horizon_client::game::prediction::Game::guest_replay"
-selector = "play.using()"
+target = "horizon_client::game::remote::Game::tick_local_player"
+selector = "self.sync_player_body()"
 ordinal = 0
 require = 1
-helper = "src/mixins/wolf-stride-check.rs"
-bindings = [{ name = "using", ty = "Option<(usize, u32)>", value = "$value" }]
+helper = "src/mixins/wolf-stride.rs"
+bindings = [{ name = "value", ty = "()", value = "$value" }, { name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
 
 [[native.mixin]]
 id = "wolf-shield-replayed"
@@ -73,3 +66,10 @@ kind = "HEAD"
 target = "horizon_client::game::prediction::Game::guest_replay"
 helper = "src/mixins/wolf-replayed.rs"
 bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }, { name = "conn", ty = "u32", value = "conn" }]
+
+[[native.mixin]]
+id = "wolf-shield-stride-check"
+kind = "RETURN"
+target = "horizon_client::game::lan_actions::GuestPlay::using"
+helper = "src/mixins/wolf-stride-check.rs"
+bindings = [{ name = "value", ty = "Option<(usize, u32)>", value = "$value" }]
