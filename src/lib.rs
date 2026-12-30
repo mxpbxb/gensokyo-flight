@@ -196,9 +196,29 @@ fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
     })
 }
 const LEAP_MIN: u8 = 4;
-const LEAP_MAX: u8 = 20;
-const LEAP_BASE: f32 = 0.45;
-const LEAP_PER: f32 = 0.0175;
+const LEAP_MAX: u8 = 14;
+const LEAP_BASE: f32 = 0.5;
+const LEAP_PER: f32 = 0.0465;
+/// How much a full leap also pushes her ahead, forward held.
+const LEAP_AHEAD: f32 = 0.7;
+/// A rabbit with her leap on lands unharmed from as high as it takes her, in blocks.
+const LEAP_LANDS: f64 = 9.0;
+
+/// The leap up and ahead of `charge` ticks held.
+fn leap_of(charge: u8, forward: bool) -> [f32; 2] {
+    let ahead = if forward { LEAP_AHEAD * f32::from(charge) / f32::from(LEAP_MAX) } else { 0.0 };
+    [LEAP_BASE + LEAP_PER * f32::from(charge), ahead]
+}
+
+/// The rabbits with their leap on.
+static LEAPERS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+
+/// On whom nothing costs (Lunatic's `/lunatic cost off`): their heart as a creative one's.
+const NO_COST_TAG: &str = "lunatic.no_cost";
+
+fn costless(host: &dyn ServerHost, p: PlayerRef) -> bool {
+    is_creative(host, p) || p.entity().tags(host).unwrap_or_default().iter().any(|t| t == NO_COST_TAG)
+}
 
 /// Each player's heart, kept with them: its PE (below 0 in debt) and whether it has woken.
 static KEPT: AttachmentType<(f32, bool)> = AttachmentType {
@@ -452,7 +472,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         let mist = in_mist(host, p);
         let mist_free = mist && p.level(host).is_some_and(|l| l.dimension_id() == GENSOKYO);
         stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
-        let creative = is_creative(host, p);
+        let creative = costless(host, p);
+        spells::set_free(uuid, creative);
         let endless = creative || s.free.contains(&uuid);
         let wide = s.overworld.contains(&uuid);
         let here = mist || p.level(host).is_some_and(|l| flies_in(&l.dimension_id(), wide));
@@ -534,7 +555,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     f.heart.spend(cost, &stats);
                 }
                 SHIELDED.lock().ok().map(|mut s| s.insert(id, tick + SHIELD_TICKS));
-                let _ = p.add_exhaustion(host, SHIELD_EXHAUSTION);
+                if !endless {
+                    let _ = p.add_exhaustion(host, SHIELD_EXHAUSTION);
+                }
                 wolf::raise(host, uuid);
                 let _ = p.action_bar(host, Text::literal("Wolf Shield up: 30 seconds. Raise it to block"));
             } else {
@@ -691,6 +714,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         }
         let perk = Perk::of(characters::of(uuid).as_deref());
         if tick % 5 == 0 {
+            let leaps = perk.rabbit() && !entity.tags(host).unwrap_or_default().iter().any(|t| t == LEAP_OFF_TAG);
+            LEAPERS.lock().ok().map(|mut l| if leaps { l.insert(id) } else { l.remove(&id) });
             tag_special(host, entity, working);
             let on_tagged = entity.tags(host).unwrap_or_default().iter().any(|t| t == HEART_ON_TAG);
             if f.on && !on_tagged {
@@ -818,7 +843,7 @@ fn keys(host: &mut dyn ServerHost, player: PlayerRef, toggle: bool, focus: bool)
     let mut stats = stats_of(uuid);
     let mist = in_mist(host, player);
     stats.speed *= form.speed() * if mist { MIST_SPEED } else { 1.0 };
-    let creative = is_creative(host, player);
+    let creative = costless(host, player);
     let Ok(mut s) = SERVER.lock() else { return };
     let endless = creative || s.free.contains(&uuid);
     let wide = s.overworld.contains(&uuid);
@@ -948,7 +973,7 @@ struct Client {
     /// A rabbit holding jump on the ground: ticks held, and the leap to make on letting go.
     charge: u8,
     holding: bool,
-    leap: Option<f32>,
+    leap: Option<[f32; 2]>,
     /// Meiling's use key held, and what the server was last told of it.
     use_held: bool,
     breathing: bool,
@@ -966,7 +991,7 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
             e.jump = false;
         } else if !e.jump && c.holding {
             if c.charge >= LEAP_MIN {
-                c.leap = Some(LEAP_BASE + LEAP_PER * f32::from(c.charge));
+                c.leap = Some(leap_of(c.charge, e.forward_key && !e.backward_key));
             } else {
                 e.jump = true;
             }
@@ -1059,9 +1084,11 @@ fn client_tick(host: &mut dyn ClientHost) {
         let _ = host.send_payload_to_server(&PayloadId(BREATHE.into()), PayloadBytes(vec![u8::from(on)]));
     }
     let leap = CLIENT.lock().ok().and_then(|mut c| c.leap.take());
-    if let Some(v) = leap {
-        let vy = host.local_player().and_then(|p| p.entity().velocity(host)).map_or(0.0, |v| v[1] as f32);
-        host.push_player([0.0, v / 0.98 - vy, 0.0]);
+    if let Some([up, ahead]) = leap {
+        let me = host.local_player().map(|p| p.entity());
+        let vy = me.and_then(|e| e.velocity(host)).map_or(0.0, |v| v[1] as f32);
+        let yaw = me.and_then(|e| e.rotation(host)).map_or(0.0, |r| r[0]).to_radians();
+        host.push_player([-yaw.sin() * ahead, up / 0.98 - vy, yaw.cos() * ahead]);
     }
     let glided = {
         let Ok(mut c) = CLIENT.lock() else { return };
@@ -1306,7 +1333,8 @@ impl mod_api::Hooks for Mod {
             .lock()
             .ok()
             .and_then(|c| (c.state.here).then_some(c.own).flatten());
-        if GROUNDLESS.lock().is_ok_and(|g| g.contains(&id)) || own == Some(id) {
+        let leapt = event.distance <= LEAP_LANDS && LEAPERS.lock().is_ok_and(|l| l.contains(&id));
+        if leapt || GROUNDLESS.lock().is_ok_and(|g| g.contains(&id)) || own == Some(id) {
             return Flow::Cancel;
         }
         Flow::Continue
@@ -1465,6 +1493,23 @@ mod tests {
         assert!(!flies_in(OVERWORLD, false));
         assert!(flies_in(OVERWORLD, true));
         assert!(!flies_in("minecraft:the_nether", true));
+    }
+
+    #[test]
+    fn a_full_leap_clears_seven_blocks_and_lands_unharmed() {
+        let rises = |charge| {
+            let (mut y, mut v) = (0.0, f64::from(leap_of(charge, false)[0]));
+            while v > 0.0 {
+                y += v;
+                v = (v - 0.08) * 0.98;
+            }
+            y
+        };
+        let full = rises(LEAP_MAX);
+        assert!((7.0..LEAP_LANDS - 1.0).contains(&full), "{full}");
+        assert!(rises(LEAP_MIN) > 1.5 && rises(LEAP_MIN) < full);
+        assert_eq!(leap_of(LEAP_MAX, true)[1], LEAP_AHEAD);
+        assert_eq!(leap_of(LEAP_MAX, false)[1], 0.0);
     }
 
     #[test]

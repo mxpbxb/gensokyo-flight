@@ -69,10 +69,26 @@ pub fn caster(player: u128) -> bool {
     awake(player)
 }
 
+/// Who pays nothing for a spell (Lunatic's `/lunatic cost off`, or creative).
+static FREE: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
+
+pub fn set_free(player: u128, free: bool) {
+    if let Ok(mut f) = FREE.lock() {
+        if free { f.insert(player) } else { f.remove(&player) };
+    }
+}
+
+fn is_free(player: u128) -> bool {
+    FREE.lock().is_ok_and(|f| f.contains(&player))
+}
+
 /// Whether the cost of a spell of `points` can be paid. `None`: the heart is asleep and the
 /// engine's own price stands; `Some(None)`: it can; `Some(Some(why))`: it cannot.
 pub fn check(points: i32, food: i32, saturation: f32) -> Option<Option<String>> {
     let player = (*CASTER.lock().ok()?)?;
+    if is_free(player) {
+        return Some(None);
+    }
     let s = SERVER.lock().ok()?;
     let f = s.fliers.get(&player)?;
     if !f.heart.awake {
@@ -95,6 +111,9 @@ pub fn check(points: i32, food: i32, saturation: f32) -> Option<Option<String>> 
 /// paying to the engine (asleep, or the heart would not pay).
 pub fn pay(points: i32) -> Option<f32> {
     let player = (*CASTER.lock().ok()?)?;
+    if is_free(player) {
+        return Some(0.0);
+    }
     let stats = roster::stats(characters::of(player).as_deref());
     let mut s = SERVER.lock().ok()?;
     let f = s.fliers.get_mut(&player)?;
