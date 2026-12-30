@@ -42,3 +42,27 @@ cancellable = true
 target = "horizon_client::game::magic::Game::magic_pay"
 helper = "src/mixins/spell-pay.rs"
 bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }, { name = "cost", ty = "Cost", value = "cost" }]
+
+[[native.mixin]]
+id = "wolf-shield-clicks"
+kind = "HEAD"
+target = "horizon_client::game::remote::interaction_actions::Game::remote_continue_attack"
+helper = "src/mixins/wolf-clicks.rs"
+bindings = [{ name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "wolf-shield-stride"
+kind = "RETURN"
+target = "horizon_client::game::Game::sync_player_body"
+helper = "src/mixins/wolf-stride.rs"
+bindings = [{ name = "value", ty = "()", value = "$value" }, { name = "game", ty = "&mut Game<'_>", value = "&mut *self" }]
+
+[[native.mixin]]
+id = "wolf-shield-stride-check"
+kind = "MODIFY_EXPRESSION_VALUE"
+target = "horizon_client::game::prediction::Game::guest_replay"
+selector = "play.using()"
+ordinal = 0
+require = 1
+helper = "src/mixins/wolf-stride-check.rs"
+bindings = [{ name = "using", ty = "Option<(usize, u32)>", value = "$value" }, { name = "player", ty = "Option<u128>", value = "host.hub.guest(conn).map(|g| g.uuid)" }]

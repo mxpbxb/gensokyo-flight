@@ -75,6 +75,11 @@ pub fn pay_step(host: &mut dyn ServerHost, p: PlayerRef, flying: bool) -> bool {
     }
 }
 
+/// Whether the player has VEXP or experience at all.
+pub fn has(host: &mut dyn ServerHost, p: PlayerRef) -> bool {
+    vexp(host, p.uuid()) >= 1 || p.experience(host).is_some_and(|x| x.level > 0 || x.progress > 0.0)
+}
+
 /// A twentieth of a level that takes `need` points, a point at least.
 fn step_points(need: f32) -> f32 {
     (need * 0.05).ceil().max(1.0)

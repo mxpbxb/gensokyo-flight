@@ -6,7 +6,7 @@ mod ban;
 mod boost;
 mod spare;
 mod vexp_rest;
-mod wolf;
+pub mod wolf;
 pub mod spells;
 pub mod characters;
 mod heart;
@@ -137,9 +137,10 @@ const HOLD_GAP: u64 = 6;
 /// Per player: the tick of their last use click with one of those weapons.
 static USE_CLICKS: LazyLock<Mutex<HashMap<u128, u64>>> = LazyLock::new(Default::default);
 /// Momiji's Wolf Shield (Lunatic's spell asks for it with [`SHIELD_ASK_TAG`]): for
-/// [`SHIELD_TICKS`] it blocks all harm, for half her heart's PE and some saturation; while it is
-/// up each hit she lands costs [`SHIELD_HIT_SHARE`] of her heart, and with nothing to pay she
-/// can't strike.
+/// [`SHIELD_TICKS`] it blocks all harm while raised, for half her heart's PE and some saturation.
+/// She can strike with it raised: while it is up the hits she lands cost experience (VEXP first) and
+/// saturation, and with neither to pay she can't strike. An awake heart lets her walk at full speed
+/// behind it, for a little PE a second. Sneak and strike rams with it ([`wolf::ram`]).
 const SHIELD_ASK_TAG: &str = "gensokyo_flight.wolf_shield";
 /// On a player whose heart can pay a spell shot's PE now (Touhou Items reads it for Seiga's
 /// danmaku); a shot that used it asks for the PE with [`PE_SPEND_TAG`].
@@ -151,15 +152,21 @@ const PE_LEVEL_TAG: &str = "gensokyo_flight.pe_level.";
 const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
-const SHIELD_HIT_SHARE: f32 = 0.05;
+/// What a tick's hits cost: tenths of VEXP (or twentieths of a level), and exhaustion.
+const SHIELD_HIT_STEPS: u32 = 2;
+const SHIELD_HIT_EXHAUSTION: f32 = 1.0;
+/// PE a second of walking behind the raised shield.
+const SHIELD_WALK_PE: f32 = 0.25;
 /// Exhaustion as the shield rises: two food points (saturation first).
 const SHIELD_EXHAUSTION: f32 = 8.0;
 /// Entity ids under the shield, and until which tick.
 static SHIELDED: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
-/// Of those, the ones whose heart can pay for a strike now.
+/// Of those, the ones who can pay for a strike now.
 static SHIELD_STRIKE: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
 /// Shielded players raising their Wolf Shield this tick: only then does it block.
 static RAISED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+/// Those whose last hit could not be paid, until which tick they can't strike.
+static SHIELD_BROKE: LazyLock<Mutex<HashMap<i32, u64>>> = LazyLock::new(Default::default);
 static SHIELD_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
 
 fn never_blocked(damage_type: &str) -> bool {
@@ -595,24 +602,42 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 let _ = if ready { entity.add_tag(host, PE_READY_TAG) } else { entity.remove_tag(host, PE_READY_TAG) };
             }
         }
+        let mut shielding = 0;
         let shield_until = SHIELDED.lock().ok().and_then(|s| s.get(&id).copied());
         if let Some(until) = shield_until {
             if tick >= until || host.living(entity).and_then(|l| l.health(host)).is_some_and(|h| h <= 0.0) {
                 SHIELDED.lock().ok().map(|mut s| s.remove(&id));
                 RAISED.lock().ok().map(|mut s| s.remove(&id));
+                SHIELD_BROKE.lock().ok().map(|mut s| s.remove(&id));
+                wolf::set_strides(uuid, false);
                 wolf::lower(host, uuid);
                 let _ = p.action_bar(host, Text::literal("Wolf Shield down"));
             } else {
                 let raised = host.living(entity).and_then(|l| l.is_blocking(host)) == Some(true);
                 RAISED.lock().ok().map(|mut s| if raised { s.insert(id) } else { s.remove(&id) });
                 let strikes = shield_hits.iter().filter(|h| **h == id).count();
-                let per = SHIELD_HIT_SHARE * stats.max;
                 if strikes > 0 && !endless {
-                    f.heart.spend(per * strikes as f32, &stats);
+                    if (0..SHIELD_HIT_STEPS).all(|_| spare::pay_step(host, p, f.on && stats.special == Special::Vexp)) {
+                        let _ = p.add_exhaustion(host, SHIELD_HIT_EXHAUSTION);
+                    } else {
+                        SHIELD_BROKE.lock().ok().map(|mut b| b.insert(id, tick + 20));
+                        let _ = p.action_bar(host, Text::literal("Striking behind the Wolf Shield needs VEXP or experience"));
+                    }
                 }
-                if endless || (f.heart.usable() && f.heart.pe >= per) {
+                let broke = SHIELD_BROKE.lock().is_ok_and(|b| b.get(&id).is_some_and(|t| tick < *t));
+                let fed = p.food(host).is_none_or(|f| f.level > 0);
+                if endless || (fed && !broke && spare::has(host, p)) {
                     strike.insert(id);
                 }
+                // Behind the raised shield an awake heart carries its weight, for PE as she walks.
+                let strides = endless || f.heart.usable();
+                let walked = matches!((f.last, at), (Some(a), Some(b)) if (a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2) > 0.0009);
+                if strides && raised && walked && !endless && !f.on {
+                    f.heart.spend(SHIELD_WALK_PE / 20.0, &stats);
+                }
+                shielding = 1 | u8::from(strides) << 1;
+                wolf::set_strides(uuid, strides);
+                wolf::ramming(host, p, tick);
             }
         }
         let holding = holds_pe_item(host, entity);
@@ -753,6 +778,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 pe: f.heart.shown(),
                 max: stats.max,
                 perk,
+                shielding,
             });
             let _ = p.send_payload(host, &PayloadId(STATE.into()), PayloadBytes(state));
             f.sent = tick;
@@ -831,6 +857,28 @@ fn breathes(host: &dyn ServerHost, p: PlayerRef) -> bool {
 }
 
 /// She took hold of her use key, or let it go.
+/// She sneaks and strikes with her Wolf Shield up: a ram, for experience and saturation.
+fn ram(host: &mut dyn ServerHost, p: PlayerRef) {
+    let id = p.entity().id() as i32;
+    let tick = TICKS.load(Ordering::Relaxed);
+    if !SHIELDED.lock().is_ok_and(|s| s.contains_key(&id)) || !wolf::rested(id, tick) {
+        return;
+    }
+    let uuid = p.uuid();
+    let endless = costless(host, p) || SERVER.lock().is_ok_and(|s| s.free.contains(&uuid));
+    if !endless {
+        if p.food(host).is_some_and(|f| f.level <= 0) {
+            return;
+        }
+        if !(0..wolf::RAM_STEPS).all(|_| spare::pay_step(host, p, false)) {
+            let _ = p.action_bar(host, Text::literal("Ramming needs VEXP or experience"));
+            return;
+        }
+        let _ = p.add_exhaustion(host, wolf::RAM_EXHAUSTION);
+    }
+    wolf::ram(host, p, tick);
+}
+
 fn breathe(host: &mut dyn ServerHost, p: PlayerRef, on: bool) {
     let on = on && breathes(host, p);
     if let Ok(mut s) = SERVER.lock()
@@ -898,6 +946,8 @@ struct ClientState {
     pe: f32,
     max: f32,
     perk: Perk,
+    /// Her Wolf Shield is up (1), and her heart carries its weight (2).
+    shielding: u8,
 }
 
 impl Default for Kind {
@@ -930,6 +980,7 @@ fn encode(s: &ClientState) -> Vec<u8> {
     b.extend_from_slice(&s.pe.to_le_bytes());
     b.extend_from_slice(&s.max.to_le_bytes());
     b.push(s.perk.code() | if s.leap_off { 0x80 } else { 0 } | if s.hauled { 0x40 } else { 0 });
+    b.push(s.shielding);
     b
 }
 
@@ -955,6 +1006,7 @@ fn decode(b: &[u8]) -> Option<ClientState> {
         perk: Perk::from_code(b.get(12).copied().unwrap_or(0) & 0x3f),
         leap_off: b.get(12).is_some_and(|p| p & 0x80 != 0),
         hauled: b.get(12).is_some_and(|p| p & 0x40 != 0),
+        shielding: b.get(13).copied().unwrap_or(0),
     })
 }
 
@@ -1130,6 +1182,7 @@ fn receive(bytes: &[u8]) {
             c.focus_sent = false;
         }
         c.state = state;
+        wolf::told(state.shielding);
     }
 }
 
@@ -1213,6 +1266,10 @@ impl mod_api::IPayloadHandler for Packet {
             if let (Ok(player), Ok(host)) = (context.player(), context.server_host()) {
                 breathe(host, player, on);
             }
+        } else if self.0 == wolf::RAM {
+            if let (Ok(player), Ok(host)) = (context.player(), context.server_host()) {
+                ram(host, player);
+            }
         } else if self.0 == KEYS {
             let toggle = bytes.0.first().is_some_and(|b| *b != 0);
             let focus = bytes.0.get(1).is_some_and(|b| *b != 0);
@@ -1244,6 +1301,9 @@ impl mod_api::Hooks for Mod {
             .play_to_server(PayloadId(BREATHE.into()), Arc::new(Packet(BREATHE)));
         payloads
             .optional()
+            .play_to_server(PayloadId(wolf::RAM.into()), Arc::new(Packet(wolf::RAM)));
+        payloads
+            .optional()
             .play_to_client(PayloadId(boost::STATE.into()), Some(Arc::new(Packet(boost::STATE))));
         payloads
             .optional()
@@ -1269,13 +1329,21 @@ impl mod_api::Hooks for Mod {
         {
             c.use_held = event.pressed && host.observed_screen_id().is_none();
         }
+        if event.button == 0 && event.pressed && host.observed_screen_id().is_none() {
+            wolf::clicked();
+        }
         if boost::alt_click(host, event.button, event.pressed, event.modifiers) {
             return mod_api::Flow::Cancel;
         }
         mod_api::Flow::Continue
     }
 
+    fn interaction_key_mapping_triggered(&self, _: &mut dyn ClientHost, event: &mut mod_api::InteractionKeyMappingTriggeredEvent) -> Flow {
+        if event.key == mod_api::InteractionKey::Attack && !event.cancelled && wolf::rams() { Flow::Cancel } else { Flow::Continue }
+    }
+
     fn movement_input(&self, host: &dyn ClientHost, event: &mut mod_api::MovementInputEvent) {
+        wolf::sneaks(event.sneak);
         if boost::active() {
             boost::movement_input(host, event);
         } else {
@@ -1284,6 +1352,9 @@ impl mod_api::Hooks for Mod {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut mod_api::ClientTickPostEvent) {
+        if wolf::take_ram() {
+            let _ = host.send_payload_to_server(&PayloadId(wolf::RAM.into()), PayloadBytes(Vec::new()));
+        }
         if boost::active() {
             boost::client_tick(host);
         } else {
@@ -1376,7 +1447,7 @@ impl mod_api::Hooks for Mod {
             return Flow::Cancel;
         }
         let causing = event.source.causing;
-        if causing != 0 && causing != event.entity && SHIELDED.lock().is_ok_and(|s| s.contains_key(&causing)) {
+        if causing != 0 && causing != event.entity && !wolf::bashing() && SHIELDED.lock().is_ok_and(|s| s.contains_key(&causing)) {
             if !SHIELD_STRIKE.lock().is_ok_and(|s| s.contains(&causing)) {
                 return Flow::Cancel;
             }
@@ -1491,6 +1562,13 @@ mod tests {
     }
 
     #[test]
+    fn the_client_hears_of_the_shield() {
+        let s = ClientState { shielding: 3, max: 20.0, ..ClientState::default() };
+        assert_eq!(decode(&encode(&s)).unwrap().shielding, 3);
+        assert_eq!(decode(&encode(&s)[..13]).unwrap().shielding, 0);
+    }
+
+    #[test]
     fn the_overworld_needs_the_command() {
         assert!(flies_in(GENSOKYO, false));
         assert!(!flies_in(OVERWORLD, false));
@@ -1521,6 +1599,7 @@ mod tests {
     #[test]
     fn the_state_crosses_whole() {
         let s = ClientState {
+            shielding: 0,
             here: true,
             hidden: false,
             bat: true,
