@@ -204,6 +204,16 @@ fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
             .is_some_and(|s| pe_item(&s, &s.item().id(host)))
     })
 }
+
+/// Sakuya's knives, drawn back on their own: holding them charges nothing here.
+fn holds_knives(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
+    let Some(living) = host.living(entity) else { return false };
+    [mod_api::EquipmentSlot::MainHand, mod_api::EquipmentSlot::OffHand]
+        .into_iter()
+        .filter_map(|slot| living.equipment(host, slot))
+        .find(|s| pe_item(s, &s.item().id(host)))
+        .is_some_and(|s| s.item().id(host) == "lunatic:throwing_knives")
+}
 const LEAP_MIN: u8 = 4;
 const LEAP_MAX: u8 = 14;
 const LEAP_BASE: f32 = 0.5;
@@ -650,7 +660,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             }
         }
         let holding = holds_pe_item(host, entity);
-        if holding && (endless || f.heart.working()) {
+        if holding && (endless || f.heart.working()) && !holds_knives(host, entity) {
             let clicked = USE_CLICKS.lock().ok().and_then(|u| u.get(&uuid).copied()).is_some_and(|t| tick.saturating_sub(t) <= HOLD_GAP);
             let using = host.living(entity).is_some_and(|l| {
                 let slot = match l.used_item_hand(host) {
