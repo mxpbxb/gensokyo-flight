@@ -201,13 +201,16 @@ const LEAP_BASE: f32 = 0.5;
 const LEAP_PER: f32 = 0.0465;
 /// How much a full leap also pushes her ahead, forward held.
 const LEAP_AHEAD: f32 = 0.7;
+/// Reisen leaps weaker than Tewi: five blocks to her seven.
+const REISEN_LEAP: f32 = 0.83;
 /// A rabbit with her leap on lands unharmed from as high as it takes her, in blocks.
 const LEAP_LANDS: f64 = 9.0;
 
 /// The leap up and ahead of `charge` ticks held.
-fn leap_of(charge: u8, forward: bool) -> [f32; 2] {
+fn leap_of(charge: u8, forward: bool, perk: Perk) -> [f32; 2] {
     let ahead = if forward { LEAP_AHEAD * f32::from(charge) / f32::from(LEAP_MAX) } else { 0.0 };
-    [LEAP_BASE + LEAP_PER * f32::from(charge), ahead]
+    let share = if perk == Perk::Reisen { REISEN_LEAP } else { 1.0 };
+    [(LEAP_BASE + LEAP_PER * f32::from(charge)) * share, ahead * share]
 }
 
 /// The rabbits with their leap on.
@@ -991,7 +994,7 @@ fn movement_input(host: &dyn ClientHost, e: &mut mod_api::MovementInputEvent) {
             e.jump = false;
         } else if !e.jump && c.holding {
             if c.charge >= LEAP_MIN {
-                c.leap = Some(leap_of(c.charge, e.forward_key && !e.backward_key));
+                c.leap = Some(leap_of(c.charge, e.forward_key && !e.backward_key, c.state.perk));
             } else {
                 e.jump = true;
             }
@@ -1497,19 +1500,22 @@ mod tests {
 
     #[test]
     fn a_full_leap_clears_seven_blocks_and_lands_unharmed() {
-        let rises = |charge| {
-            let (mut y, mut v) = (0.0, f64::from(leap_of(charge, false)[0]));
+        let rises_as = |charge, perk| {
+            let (mut y, mut v) = (0.0, f64::from(leap_of(charge, false, perk)[0]));
             while v > 0.0 {
                 y += v;
                 v = (v - 0.08) * 0.98;
             }
             y
         };
+        let rises = |charge| rises_as(charge, Perk::Tewi);
         let full = rises(LEAP_MAX);
+        let hers = rises_as(LEAP_MAX, Perk::Reisen);
+        assert!((4.8..5.6).contains(&hers), "{hers}");
         assert!((7.0..LEAP_LANDS - 1.0).contains(&full), "{full}");
         assert!(rises(LEAP_MIN) > 1.5 && rises(LEAP_MIN) < full);
-        assert_eq!(leap_of(LEAP_MAX, true)[1], LEAP_AHEAD);
-        assert_eq!(leap_of(LEAP_MAX, false)[1], 0.0);
+        assert_eq!(leap_of(LEAP_MAX, true, Perk::Tewi)[1], LEAP_AHEAD);
+        assert_eq!(leap_of(LEAP_MAX, false, Perk::Tewi)[1], 0.0);
     }
 
     #[test]
