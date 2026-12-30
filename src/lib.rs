@@ -111,14 +111,15 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 /// Entity ids: how much harder each player's danmaku strikes, from their heart, once it is awake:
 /// the fuller it is the more, flying or not.
 static HEARTFELT: LazyLock<Mutex<HashMap<i32, f32>>> = LazyLock::new(Default::default);
-/// Lunatic's character weapons and Reisen's gun: each hit with one held spends a little PE for a
+/// Lunatic's character weapons, Reisen's gun and the danmaku casters of both mods: each hit with one held spends a little PE for a
 /// little more damage, in heart flight or out, until the heart runs dry and has to refill.
-const PE_ITEMS: [&str; 20] = ["arcadiandream:bomb_item", "thkaguyamod:bomb_item", "thkaguyamod:third_eye", "lunatic:suwako_iron_ring", "lunatic:tenshi_keystone_drill", "lunatic:iku_ribbon", "lunatic:ran_shikigami_card", "lunatic:kogasa_parasol", "lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "lunatic:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire", "lunatic:nue_trident", "lunatic:throwing_knives", "lunatic:murasa_anchor", "lunatic:yuyuko_fan", "lunatic:roukanken", "kappa_tech:upgraded_kappa_wrench"];
+const PE_ITEMS: [&str; 28] = ["thkaguyamod:hakurei_gohei", "thkaguyamod:miko_stick", "lunatic:miko_stick", "lunatic:purification_rod", "thkaguyamod:homing_amulet", "thkaguyamod:diffusion_amulet", "thkaguyamod:spiritual_strike_talisman", "thkaguyamod:kappa_water_pistol", "arcadiandream:bomb_item", "thkaguyamod:bomb_item", "thkaguyamod:third_eye", "lunatic:suwako_iron_ring", "lunatic:tenshi_keystone_drill", "lunatic:iku_ribbon", "lunatic:ran_shikigami_card", "lunatic:kogasa_parasol", "lunatic:yuuka_parasol", "lunatic:lampad_torch", "lunatic:hauchiwa_fan", "lunatic:reisen_gun", "lunatic:patchouli_grimoire", "lunatic:alice_grimoire", "lunatic:nue_trident", "lunatic:throwing_knives", "lunatic:murasa_anchor", "lunatic:yuyuko_fan", "lunatic:roukanken", "kappa_tech:upgraded_kappa_wrench"];
 const PE_ITEM_BONUS: f32 = 0.05;
 const PE_ITEM_COST: f32 = 0.5;
 /// Entity ids holding one with PE to give, and their hits since the last tick.
 static PE_ARMED: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
-static PE_HITS: LazyLock<Mutex<Vec<i32>>> = LazyLock::new(Default::default);
+/// The second is whether the hit used the charge up.
+static PE_HITS: LazyLock<Mutex<Vec<(i32, bool)>>> = LazyLock::new(Default::default);
 /// Damage charging for those weapons: ticks the use key has been held down since the last hit, up
 /// to [`CHARGE_TICKS`], for up to [`CHARGE_BONUS`] more damage, while the heart is working. Let go,
 /// the charge stays until the next hit; it builds only while held, as the doll's off-hand fire.
@@ -213,14 +214,29 @@ fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
     })
 }
 
-/// Sakuya's knives, drawn back on their own: holding them charges nothing here.
-fn holds_knives(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
-    let Some(living) = host.living(entity) else { return false };
+/// The melee ones and the knives, which are drawn back on their own: held, they charge nothing here.
+const UNCHARGED: [&str; 4] = ["lunatic:throwing_knives", "lunatic:murasa_anchor", "lunatic:tenshi_keystone_drill", "lunatic:roukanken"];
+/// Iku's Ribbon charges its wind and not its lash. Touhou Items reads how far, in tenths, from this tag.
+const RIBBON: &str = "lunatic:iku_ribbon";
+const CHARGED_TAG: &str = "gensokyo_flight.charged.";
+/// And Reisen's gun, for its scoped shots.
+const GUN: &str = "lunatic:reisen_gun";
+/// Entity ids holding the ribbon.
+static RIBBONS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Default::default);
+
+/// Whether a hit uses the charge up, and is the stronger for it.
+fn takes_charge(melee: bool, ribbon: bool) -> bool {
+    !(melee && ribbon)
+}
+
+/// The weapon that charges: the main hand's first.
+fn charging_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> Option<String> {
+    let living = host.living(entity)?;
     [mod_api::EquipmentSlot::MainHand, mod_api::EquipmentSlot::OffHand]
         .into_iter()
         .filter_map(|slot| living.equipment(host, slot))
         .find(|s| pe_item(s, &s.item().id(host)))
-        .is_some_and(|s| s.item().id(host) == "lunatic:throwing_knives")
+        .map(|s| s.item().id(host).to_string())
 }
 const LEAP_MIN: u8 = 4;
 const LEAP_MAX: u8 = 14;
@@ -481,8 +497,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     let shield_hits: Vec<i32> = SHIELD_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
     let shield_blocks: HashSet<i32> = SHIELD_BLOCKS.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
     let mut charged = HashMap::new();
+    let mut ribbons = HashSet::new();
     let mut charges = CHARGES.lock().map(|c| c.clone()).unwrap_or_default();
-    let hits: Vec<i32> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
+    let hits: Vec<(i32, bool)> = PE_HITS.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default();
     let Ok(mut s) = SERVER.lock() else { return };
     let online: HashSet<u128> = players.iter().map(|p| p.uuid()).collect();
     s.fliers.retain(|k, _| online.contains(k));
@@ -684,7 +701,12 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             }
         }
         let holding = holds_pe_item(host, entity);
-        if holding && (endless || f.heart.working()) && !holds_knives(host, entity) {
+        let weapon = if holding { charging_item(host, entity) } else { None };
+        let ribbon = weapon.as_deref() == Some(RIBBON);
+        if ribbon {
+            ribbons.insert(id);
+        }
+        if holding && (endless || f.heart.working()) && !weapon.as_deref().is_some_and(|w| UNCHARGED.contains(&w)) {
             let clicked = USE_CLICKS.lock().ok().and_then(|u| u.get(&uuid).copied()).is_some_and(|t| tick.saturating_sub(t) <= HOLD_GAP);
             let using = host.living(entity).is_some_and(|l| {
                 let slot = match l.used_item_hand(host) {
@@ -695,7 +717,7 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                 l.equipment(host, slot).is_some_and(|s| pe_item(&s, &s.item().id(host)))
             });
             let c = charges.entry(id).or_insert(0);
-            *c = if hits.contains(&id) {
+            *c = if hits.contains(&(id, true)) {
                 0
             } else if clicked || using {
                 let owes = stats.special == Special::Vexp && !endless && *c < CHARGE_TICKS && *c % VEXP_CHARGE_STEP == 0;
@@ -714,8 +736,18 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
         } else {
             charges.remove(&id);
         }
+        if ribbon || weapon.as_deref() == Some(GUN) {
+            let want = format!("{CHARGED_TAG}{}", (charged.get(&id).copied().unwrap_or(0.0) * 10.0) as i32);
+            let tags = entity.tags(host).unwrap_or_default();
+            if !tags.iter().any(|t| *t == want) {
+                for t in tags.iter().filter(|t| t.starts_with(CHARGED_TAG)) {
+                    let _ = entity.remove_tag(host, t);
+                }
+                let _ = entity.add_tag(host, &want);
+            }
+        }
         if f.heart.usable() && holding {
-            let n = hits.iter().filter(|h| **h == id).count();
+            let n = hits.iter().filter(|h| h.0 == id).count();
             if n > 0 && !endless {
                 f.heart.spend(PE_ITEM_COST * n as f32, &stats);
             }
@@ -843,6 +875,9 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
     }
     if let Ok(mut g) = PE_ARMED.lock() {
         *g = armed;
+    }
+    if let Ok(mut g) = RIBBONS.lock() {
+        *g = ribbons;
     }
     if let Ok(mut g) = CHARGED.lock() {
         *g = charged;
@@ -1522,10 +1557,11 @@ impl mod_api::Hooks for Mod {
         if armed {
             k *= 1.0 + PE_ITEM_BONUS;
         }
-        let charge = CHARGED.lock().ok().and_then(|mut c| c.insert(causing, 0.0)).unwrap_or(0.0);
+        let takes = takes_charge(melee, RIBBONS.lock().is_ok_and(|r| r.contains(&causing)));
+        let charge = if takes { CHARGED.lock().ok().and_then(|mut c| c.insert(causing, 0.0)).unwrap_or(0.0) } else { 0.0 };
         k *= 1.0 + charge;
         if armed || charge > 0.0 {
-            PE_HITS.lock().ok().map(|mut h| if h.len() < 256 { h.push(causing) });
+            PE_HITS.lock().ok().map(|mut h| if h.len() < 256 { h.push((causing, takes)) });
         }
         if k != 1.0 {
             let d = event.container.new_damage();
@@ -1597,6 +1633,16 @@ impl mod_api::Hooks for Mod {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn casters_charge_and_melee_weapons_do_not() {
+        for id in ["thkaguyamod:hakurei_gohei", "lunatic:purification_rod", "thkaguyamod:kappa_water_pistol", "lunatic:suwako_iron_ring", "lunatic:nue_trident", RIBBON] {
+            assert!(PE_ITEMS.contains(&id) && !UNCHARGED.contains(&id), "{id}");
+        }
+        assert!(UNCHARGED.iter().all(|id| PE_ITEMS.contains(id)));
+        assert!(!takes_charge(true, true), "the lash");
+        assert!(takes_charge(false, true) && takes_charge(true, false));
+    }
 
     #[test]
     fn weapon_charge_fills_over_two_seconds() {
