@@ -150,6 +150,8 @@ const PE_SPEND_TAG: &str = "gensokyo_flight.pe_spend";
 /// as `gensokyo_flight.pe_cost.<tenths>` (Patchouli's Grimoire's cards).
 const PE_LEVEL_TAG: &str = "gensokyo_flight.pe_level.";
 const PE_COST_TAG: &str = "gensokyo_flight.pe_cost.";
+/// Whole PE a full heart holds, as `gensokyo_flight.pe_max.<n>`.
+const PE_MAX_TAG: &str = "gensokyo_flight.pe_max.";
 const SHIELD_TICKS: u64 = 600;
 const SHIELD_SHARE: f32 = 0.5;
 /// What a tick's hits cost: tenths of VEXP (or twentieths of a level), and exhaustion.
@@ -596,6 +598,13 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
                     let _ = entity.remove_tag(host, t);
                 }
                 let _ = entity.add_tag(host, &shown);
+            }
+            let full = format!("{PE_MAX_TAG}{}", stats.max.floor() as i32);
+            if !tags.iter().any(|t| *t == full) {
+                for t in tags.iter().filter(|t| t.starts_with(PE_MAX_TAG)) {
+                    let _ = entity.remove_tag(host, t);
+                }
+                let _ = entity.add_tag(host, &full);
             }
             let ready = endless || (f.heart.usable() && f.heart.pe >= PE_ITEM_COST);
             if ready != tags.iter().any(|t| t == PE_READY_TAG) {
