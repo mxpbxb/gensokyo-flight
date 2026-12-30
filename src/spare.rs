@@ -25,7 +25,9 @@ pub const BROOM: f64 = 0.1;
 const BROOM_ID: &str = "gensokyo_flight_native:vexp_broom";
 const BROOM_ATTRIBUTES: [&str; 2] = ["minecraft:movement_speed", "minecraft:flying_speed"];
 
-static VEXP: AttachmentType<i32> = AttachmentType {
+/// The same type as in the mods it is shared with: the game keeps a value as whoever reads it first
+/// has it, and refuses it to any other type.
+static VEXP: AttachmentType<u32> = AttachmentType {
     namespace: "kappa_tech",
     name: "virtual_experience",
     default: || 0,
@@ -34,13 +36,13 @@ static VEXP: AttachmentType<i32> = AttachmentType {
     sync: false,
 };
 
-fn encode(tenths: &i32) -> Result<Compound, AttachmentError> {
-    Ok([("tenths".into(), Tag::Int(*tenths))].into())
+fn encode(tenths: &u32) -> Result<Compound, AttachmentError> {
+    Ok([("tenths".into(), Tag::Int(i32::try_from(*tenths).unwrap_or(i32::MAX)))].into())
 }
 
-fn decode(data: &Compound) -> Result<i32, AttachmentError> {
+fn decode(data: &Compound) -> Result<u32, AttachmentError> {
     match data.get(&"tenths".into()) {
-        Some(Tag::Int(n)) => Ok(*n),
+        Some(Tag::Int(n)) if *n >= 0 => Ok(*n as u32),
         _ => Err(AttachmentError::Decode),
     }
 }
@@ -49,7 +51,7 @@ static SPARE: LazyLock<Mutex<HashMap<u128, f32>>> = LazyLock::new(Default::defau
 static BROOMS: LazyLock<Mutex<HashMap<u128, u32>>> = LazyLock::new(Default::default);
 
 pub fn vexp(host: &mut dyn ServerHost, player: u128) -> i32 {
-    VEXP.get_existing(host, Holder::Player(player)).ok().flatten().unwrap_or(0)
+    VEXP.get_existing(host, Holder::Player(player)).ok().flatten().map_or(0, |n| i32::try_from(n).unwrap_or(i32::MAX))
 }
 
 /// A step of a VEXP heart's charging: a tenth of a VEXP level, within the shared rest, or half that
@@ -58,7 +60,7 @@ pub fn pay_step(host: &mut dyn ServerHost, p: PlayerRef, flying: bool) -> bool {
     let holder = Holder::Player(p.uuid());
     let have = vexp(host, p.uuid());
     // A VEXP heart in heart flight is spared the rest, as everywhere.
-    if have >= 1 && (flying || crate::vexp_rest::may_spend(host, p.uuid(), 1)) && VEXP.set(host, holder, have - 1).is_ok() {
+    if have >= 1 && (flying || crate::vexp_rest::may_spend(host, p.uuid(), 1)) && VEXP.set(host, holder, have as u32 - 1).is_ok() {
         return true;
     }
     let Some(xp) = p.experience(host) else { return false };
@@ -115,7 +117,7 @@ pub fn second(host: &mut dyn ServerHost, player: u128, full: bool, rate: f32, ve
     let (_, tenths, kept) = split(spare, put, vexp_flying);
     if tenths > 0 {
         let have = vexp(host, player);
-        let _ = VEXP.set(host, Holder::Player(player), have.saturating_add(tenths));
+        let _ = VEXP.set(host, Holder::Player(player), have.saturating_add(tenths).max(0) as u32);
     }
     SPARE.lock().ok().map(|mut s| s.insert(player, kept));
 }
