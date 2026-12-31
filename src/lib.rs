@@ -218,12 +218,12 @@ fn holds_pe_item(host: &dyn ServerHost, entity: mod_api::EntityRef) -> bool {
 
 /// The melee ones, the Miko Stick, Kogasa's Parasol, and what is drawn back on its own, the knives and Eirin's Longbow
 /// (a vanilla bow): held, they charge nothing here.
-const UNCHARGED: [&str; 8] = ["lunatic:momiji_scimitar", "lunatic:kogasa_parasol", "lunatic:miko_stick", BOW, "lunatic:throwing_knives", "lunatic:murasa_anchor", "lunatic:tenshi_keystone_drill", "lunatic:roukanken"];
+const UNCHARGED: [&str; 9] = ["kappa_tech:upgraded_kappa_wrench", "lunatic:momiji_scimitar", "lunatic:kogasa_parasol", "lunatic:miko_stick", BOW, "lunatic:throwing_knives", "lunatic:murasa_anchor", "lunatic:tenshi_keystone_drill", "lunatic:roukanken"];
 const BOW: &str = "minecraft:bow";
 /// Those that charge only while the use key is held: they fire as it is let go (Touhou Items and
 /// Lunatic wait for that), and all they then fire is the stronger for it. What their attack key does
 /// neither gains by it nor uses it up, but for Yuuka's parasol: both its keys charge.
-const HELD_WEAPONS: [&str; 5] = [GRIMOIRES[0], GRIMOIRES[1], "kappa_tech:upgraded_kappa_wrench", "lunatic:third_eye", "thkaguyamod:third_eye"];
+const HELD_WEAPONS: [&str; 4] = [GRIMOIRES[0], GRIMOIRES[1], "lunatic:third_eye", "thkaguyamod:third_eye"];
 /// The same, but for a tenth as much.
 const HELD_TENTHS: [&str; 8] = ["lunatic:nue_trident", "lunatic:suwako_iron_ring", "lunatic:iku_ribbon", "lunatic:reisen_gun", "lunatic:ran_shikigami_card", FAN, PARASOL, "lunatic:lampad_torch"];
 const PARASOL: &str = "lunatic:yuuka_parasol";
