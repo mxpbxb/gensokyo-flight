@@ -227,6 +227,8 @@ const FAN: &str = "lunatic:yuyuko_fan";
 /// It charges for a tenth too, held, but its attack key is what fires.
 const ROD: &str = "lunatic:purification_rod";
 const TENTH: f32 = 0.1;
+/// They tell of a charge of their own.
+const GRIMOIRES: [&str; 2] = ["lunatic:patchouli_grimoire", "lunatic:alice_grimoire"];
 /// How long what was let go stays stronger, in ticks: as long as it flies.
 const VOLLEY_TICKS: u64 = 80;
 /// On who holds one of [`HELD_WEAPONS`]; while the key is held; and how far it was charged as it was let
@@ -768,7 +770,8 @@ fn server_tick(host: &mut dyn ServerHost, tick: u64) {
             }
             let at = percent(*c);
             // Said past a tap, as it grows, and now and then while it is held full.
-            if pressed && *c > HOLD_GAP as u32 && tick % 4 == 0 {
+            let told = weapon.as_deref().is_some_and(|w| GRIMOIRES.contains(&w));
+            if pressed && !told && *c > HOLD_GAP as u32 && tick % 4 == 0 {
                 let _ = p.action_bar(host, Text::literal(match at {
                     100 => "Charged: 100%".to_owned(),
                     50 if !awake => "Charged: 50% (PA charges it further)".to_owned(),
